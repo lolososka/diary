@@ -208,7 +208,7 @@ class Smoke(unittest.TestCase):
             account["scope"] = ""
             route.fulfill(status=204, body="")
 
-        page.route(self.origin + "/docs/", inject_account_page)
+        page.route(self.origin + "/docs/**", inject_account_page)
         page.route(self.origin + "/api/mmis/session", session)
         page.route(self.origin + "/auth/mmis/logout", logout)
         page.route(self.origin + "/api/mmis/csv", lambda route: route.fulfill(
@@ -220,9 +220,9 @@ class Smoke(unittest.TestCase):
             headers={"X-Diary-Account": "a" * 64},
             json={"subjects": [{"subject": "Физика", "marks": [{"value": 2, "date": "2026-12-03", "kind": "Практика"}]}]},
         ))
-        page.goto(self.origin + "/docs/")
-        page.get_by_role("button", name="Настройки", exact=True).click()
-        page.get_by_role("button", name="Аккаунт MMIS").click()
+        page.goto(self.origin + "/docs/?mmis=account")
+        expect(page.get_by_role("dialog", name="Аккаунт MMIS")).to_be_visible()
+        expect(page).to_have_url(self.origin + "/docs/")
         page.get_by_role("button", name="Получить данные").click()
         page.get_by_role("button", name="Синхронизировать", exact=True).click()
         expect(page.get_by_role("button", name="Тест-101")).to_be_visible()

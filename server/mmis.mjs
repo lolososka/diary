@@ -302,7 +302,7 @@ export function createDiaryServer(settings) {
           expiredState,
           cookie(SESSION_COOKIE, idNew, SESSION_TTL),
         ]);
-        return redirect(res, "/");
+        return redirect(res, "/?mmis=account");
       }
 
       const id = cookieValue(req, SESSION_COOKIE);

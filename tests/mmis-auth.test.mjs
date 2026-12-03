@@ -204,7 +204,7 @@ async function finish(browser, code) {
     browser.cookie,
   );
   assert.equal(response.status, 303);
-  assert.equal(response.headers.get("location"), "/");
+  assert.equal(response.headers.get("location"), "/?mmis=account");
   assert.equal(response.headers.get("referrer-policy"), "no-referrer");
   const cookie = response.headers
     .getSetCookie()

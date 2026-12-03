@@ -1193,13 +1193,19 @@ globalThis.diaryBack = () => {
   return true;
 };
 render();
-if (hasMmisAccount) mmisSession().catch(() => {});
-if (
-  hasMmisAccount &&
-  new URLSearchParams(location.search).get("mmis") === "cancelled"
-) {
-  history.replaceState(null, "", "/");
-  notify("Вход в MMIS отменён");
+if (hasMmisAccount) {
+  const entry = new URLSearchParams(location.search).get("mmis");
+  if (entry === "account") {
+    history.replaceState(null, "", location.pathname);
+    navigate("settings");
+    mmisAccountDialog();
+  } else {
+    mmisSession().catch(() => {});
+    if (entry === "cancelled") {
+      history.replaceState(null, "", location.pathname);
+      notify("Вход в MMIS отменён");
+    }
+  }
 }
 if (
   !globalThis.DiaryAndroid &&
