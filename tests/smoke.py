@@ -191,7 +191,8 @@ class Smoke(unittest.TestCase):
         self.addCleanup(context.close)
         page = context.new_page()
         page.clock.install(time="2026-12-03T11:00:00Z")
-        account = {"scope": "a" * 64}
+        account = {"scope": "a" * 64, "grades_available": True}
+        grade_requests = []
 
         def inject_account_page(route):
             original = route.fetch()
@@ -208,6 +209,20 @@ class Smoke(unittest.TestCase):
             account["scope"] = ""
             route.fulfill(status=204, body="")
 
+        def grades(route):
+            scope = account["scope"]
+            grade_requests.append(scope)
+            if not account["grades_available"]:
+                route.abort()
+                return
+            route.fulfill(
+                headers={"X-Diary-Account": scope},
+                json={"subjects": [{"subject": "Физика", "marks": [
+                    {"value": 2 if scope.startswith("a") else 5,
+                     "date": "2026-12-03", "kind": "Практика"},
+                ]}]},
+            )
+
         page.route(self.origin + "/docs/**", inject_account_page)
         page.route(self.origin + "/api/mmis/session", session)
         page.route(self.origin + "/auth/mmis/logout", logout)
@@ -216,13 +231,14 @@ class Smoke(unittest.TestCase):
             content_type="text/csv; charset=utf-8",
             body=CSV,
         ))
-        page.route(self.origin + "/api/mmis/grades", lambda route: route.fulfill(
-            headers={"X-Diary-Account": "a" * 64},
-            json={"subjects": [{"subject": "Физика", "marks": [{"value": 2, "date": "2026-12-03", "kind": "Практика"}]}]},
-        ))
+        page.route(self.origin + "/api/mmis/grades", grades)
         page.goto(self.origin + "/docs/?mmis=account")
         expect(page.get_by_role("dialog", name="Аккаунт MMIS")).to_be_visible()
         expect(page).to_have_url(self.origin + "/docs/")
+        page.wait_for_function(
+            "(scope) => JSON.parse(localStorage.getItem('diary.mmis.v1.' + scope))?.mmisGrades",
+            arg=account["scope"],
+        )
         page.get_by_role("button", name="Получить данные").click()
         page.get_by_role("button", name="Синхронизировать", exact=True).click()
         expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
@@ -230,6 +246,7 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Оценки ММИС").click()
         expect(page.get_by_label("Дисциплина")).to_have_value("0")
         expect(page.get_by_role("dialog").locator(".grade.red")).to_have_text("2")
+        self.assertEqual(grade_requests, ["a" * 64])
         page.get_by_role("button", name="Закрыть", exact=True).click()
         page.get_by_role("button", name="Настройки", exact=True).click()
         page.get_by_role("button", name="Аккаунт MMIS").click()
@@ -244,11 +261,14 @@ class Smoke(unittest.TestCase):
         page.reload()
         expect(page.get_by_role("button", name="Демо-группа")).to_be_visible()
         expect(page.get_by_text("Тест-101", exact=True)).to_have_count(0)
+        page.get_by_role("button", name="Оценки ММИС").click()
+        expect(page.get_by_role("dialog").locator(".grade-mm")).to_have_text("5")
+        self.assertEqual(grade_requests, ["a" * 64, "b" * 64])
         account["scope"] = "a" * 64
-        page.reload()
+        account["grades_available"] = False
+        with page.expect_event("requestfailed", predicate=lambda request: request.url.endswith("/api/mmis/grades")):
+            page.reload()
         expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
-        page.unroute(self.origin + "/api/mmis/grades")
-        page.route(self.origin + "/api/mmis/grades", lambda route: route.abort())
         page.get_by_role("button", name="Оценки ММИС").click()
         expect(page.get_by_role("dialog").locator(".grade.red")).to_have_text("2")
 

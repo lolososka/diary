@@ -11,6 +11,7 @@ const hasMmisAccount = Boolean(
 const localKey = "diary.v1";
 let storageKey = localKey;
 let currentMmisSession;
+let pendingMmisGrades;
 
 const $ = (s) => document.querySelector(s),
   icon = (n) =>
@@ -324,7 +325,10 @@ async function mmisSession() {
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error("Не удалось проверить вход через MMIS.");
-  const session = await response.json();
+  return activateMmisSession(await response.json());
+}
+
+function activateMmisSession(session) {
   if (session.connected && !/^[a-f0-9]{64}$/.test(session.scope || ""))
     throw new Error("Не удалось открыть хранилище аккаунта.");
   const nextKey = session.connected
@@ -332,13 +336,56 @@ async function mmisSession() {
     : localKey;
   const gradesChanged = session.grades !== currentMmisSession?.grades;
   const accountChanged = nextKey !== storageKey;
+  if (accountChanged || (gradesChanged && !session.grades)) {
+    pendingMmisGrades?.controller.abort();
+    pendingMmisGrades = undefined;
+  }
   currentMmisSession = session;
   if (accountChanged) {
     storageKey = nextKey;
     store = readStore();
   }
   if (gradesChanged || accountChanged) render();
+  if (session.grades && (gradesChanged || accountChanged))
+    refreshMmisGrades(session).catch(() => {});
   return session;
+}
+
+function refreshMmisGrades(session) {
+  if (pendingMmisGrades) return pendingMmisGrades.promise;
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () => controller.abort(new DOMException("MMIS timeout", "TimeoutError")),
+    15_000,
+  );
+  const promise = fetchMmisGrades(session, controller.signal).finally(() => {
+    clearTimeout(timeout);
+    if (pendingMmisGrades?.promise === promise) pendingMmisGrades = undefined;
+  });
+  pendingMmisGrades = { controller, promise };
+  return promise;
+}
+
+async function fetchMmisGrades(session, signal) {
+  const accountKey = "diary.mmis.v1." + session.scope;
+  const response = await fetch("/api/mmis/grades", {
+    cache: "no-store",
+    signal,
+  });
+  if (response.status === 401) return null;
+  if (!response.ok)
+    throw new Error("MMIS не подтвердил выгрузку оценок для этого аккаунта.");
+  if (response.headers.get("X-Diary-Account") !== session.scope) return null;
+  const data = await response.json();
+  if (signal.aborted || storageKey !== accountKey) return null;
+  const marks = {
+    at: new Date().toISOString(),
+    subjects: normalizeGrades(data.subjects),
+  };
+  const next = { ...store, mmisGrades: marks };
+  const saved = save(next);
+  if (saved) store = next;
+  return { marks, saved };
 }
 
 async function mmisAccountDialog() {
@@ -393,6 +440,7 @@ async function mmisAccountDialog() {
           signal: AbortSignal.timeout(10_000),
         });
         if (!reply.ok) throw new Error();
+        activateMmisSession({ connected: false });
         if (status.isConnected && modal.open) mmisAccountDialog();
       } catch {
         status.textContent = "Не удалось завершить сеанс. Проверь подключение.";
@@ -445,7 +493,6 @@ function mmisGradesDialog() {
     mmisAccountDialog();
     return;
   }
-  const accountKey = "diary.mmis.v1." + session.scope;
   showModal(`<h2>Оценки ММИС</h2>
     <p class="note" role="status" id="marks-status"></p><div id="marks-list"></div>
     <div class="actions"><button type="button" class="secondary" data-action="close">Закрыть</button>
@@ -498,36 +545,14 @@ function mmisGradesDialog() {
     refresh.disabled = true;
     status.textContent = "Получаю оценки…";
     try {
-      const response = await fetch("/api/mmis/grades", {
-        cache: "no-store",
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (response.status === 401) {
-        if (status.isConnected && modal.open) mmisAccountDialog();
+      const result = await refreshMmisGrades(session);
+      if (!status.isConnected || !modal.open) return;
+      if (!result || currentMmisSession?.scope !== session.scope) {
+        mmisAccountDialog();
         return;
       }
-      if (!response.ok)
-        throw new Error(
-          "MMIS не подтвердил выгрузку оценок для этого аккаунта.",
-        );
-      if (
-        response.headers.get("X-Diary-Account") !== session.scope ||
-        storageKey !== accountKey
-      ) {
-        if (status.isConnected && modal.open) mmisAccountDialog();
-        return;
-      }
-      const data = await response.json();
-      const marks = {
-        at: new Date().toISOString(),
-        subjects: normalizeGrades(data.subjects),
-      };
-      if (storageKey !== accountKey || !status.isConnected || !modal.open)
-        return;
-      const next = { ...store, mmisGrades: marks };
-      if (save(next)) store = next;
-      display(marks);
-      if (storageError)
+      display(result.marks);
+      if (!result.saved)
         status.textContent =
           "Оценки загружены. Сохранение на устройстве недоступно.";
     } catch (error) {
@@ -539,7 +564,7 @@ function mmisGradesDialog() {
       refresh.disabled = false;
     }
   };
-  if (!store.mmisGrades) refresh.click();
+  if (!store.mmisGrades || pendingMmisGrades) refresh.click();
 }
 
 function syncDialog() {
