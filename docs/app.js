@@ -5,6 +5,7 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
+const MMIS_ACCOUNT = "https://diary-mmis.onrender.com/?mmis=account";
 const VERSION = "1.0.1";
 
 const $ = (s) => document.querySelector(s),
@@ -316,6 +317,7 @@ function renderSettings() {
     ${toggle("windows", "coffee", "Показывать окна")}
     ${action("users", "Моя группа", "groups", esc(group().name))}
     <h2 class="section">Данные MMIS</h2>
+    ${link(MMIS_ACCOUNT, "Аккаунт MMIS")}
     ${action("book", "Открыть приложение ММИС", "openMmis")}
     ${action("sync", "Синхронизация по HTTPS", "sync", store.syncUrl ? "" : "Источник не настроен")}
     ${action("calendar", "Импорт CSV", "importData")}

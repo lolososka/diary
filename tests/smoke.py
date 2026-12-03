@@ -184,6 +184,9 @@ class Smoke(unittest.TestCase):
         page.reload()
         expect(page.get_by_role("button", name="Б2-24")).to_be_visible()
         self.settings()
+        expect(page.get_by_role("link", name="Аккаунт MMIS")).to_have_attribute(
+            "href", "https://diary-mmis.onrender.com/?mmis=account"
+        )
         page.get_by_role("button", name="Открыть приложение ММИС").click()
         expect(page.get_by_role("link", name="Android · Google Play")).to_have_attribute(
             "href", "https://play.google.com/store/apps/details?id=mmis.mobile"
