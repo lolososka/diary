@@ -1,0 +1,150 @@
+name: Diary
+
+on:
+  push:
+    branches: [main, mmis-oauth]
+  pull_request:
+    branches: [main, mmis-oauth]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Browser checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install Chromium and Playwright
+        run: |
+          python -m pip install playwright==1.65.3
+          python -m playwright install --with-deps chromium
+      - name: Run browser tests
+        run: python tests/smoke.py
+
+  android:
+    name: Android build checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install required Android SDK components
+        run: sdkmanager "platforms;android-34" "build-tools;36.0.0"
+      - name: Build and verify with a disposable signing key
+        env:
+          DIARY_KEYSTORE_PASSWORD: diary-ci-test-key
+        run: |
+          keytool -genkeypair -storetype PKCS12 \
+            -keystore "$RUNNER_TEMP/diary-ci.p12" \
+            -storepass:env DIARY_KEYSTORE_PASSWORD \
+            -alias diary -keyalg RSA -keysize 2048 -validity 2 \
+            -dname "CN=Diary CI fixture"
+          python3 android/build.py \
+            --keystore "$RUNNER_TEMP/diary-ci.p12" \
+            --output "$RUNNER_TEMP/Diary-ci.apk"
+
+  server:
+    name: OAuth and container checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      available: ${{ steps.source.outputs.available }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - id: source
+        name: Detect the server sources
+        run: |
+          if [[ -f server/mmis.mjs ]]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo 'The branch contains the static site and Android app.'
+          fi
+      - if: steps.source.outputs.available == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - if: steps.source.outputs.available == 'true'
+        name: Test OAuth with local HTTPS fixtures
+        run: npm run test:auth
+      - if: steps.source.outputs.available == 'true'
+        name: Validate Compose and boot the server container
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          docker compose run --build --detach --rm --name diary-ci \
+            --publish 127.0.0.1::8080 diary
+          trap 'docker stop diary-ci >/dev/null' EXIT
+          endpoint=$(docker port diary-ci 8080/tcp)
+          for attempt in {1..20}; do
+            if curl --silent --fail --max-time 2 "http://$endpoint/healthz"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs diary-ci
+          exit 1
+
+  image:
+    name: Publish the verified server image
+    needs: [web, android, server]
+    if: >-
+      needs.server.outputs.available == 'true' &&
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/mmis-oauth' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Publish commit and branch tags
+        env:
+          DIARY_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-server"
+          commit_tag="sha-${GITHUB_SHA:0:12}"
+          docker build --tag "$image:$commit_tag" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          printf '%s' "$DIARY_REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          docker tag "$image:$commit_tag" "$image:$GITHUB_REF_NAME"
+          docker push "$image:$commit_tag"
+          docker push "$image:$GITHUB_REF_NAME"
+          echo "Published $image:$commit_tag" >> "$GITHUB_STEP_SUMMARY"
+
+  pages:
+    name: Publish the verified website
+    needs: [web, android, server]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: docs
+      - id: deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
