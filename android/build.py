@@ -59,6 +59,7 @@ def main():
                        WEB / "style.css", WEB / "manifest.webmanifest"):
             shutil.copyfile(source, assets / source.name)
         shutil.copytree(WEB / "assets", assets / "assets")
+        shutil.copytree(ROOT / "res", resources.parent, dirs_exist_ok=True)
         shutil.copyfile(WEB / "assets" / "diary-192.png", resources / "diary.png")
         compiled = temp / "resources.zip"
         unsigned = temp / "unsigned.apk"

@@ -4,7 +4,8 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
-const VERSION = "1.1.2";
+const VERSION = "1.1.3";
+const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const hasMmisAccount = Boolean(
   globalThis.DiaryAndroid || document.querySelector('meta[name="diary-mmis-account"]'),
 );
@@ -375,7 +376,11 @@ async function fetchMmisGrades(session, signal) {
     cache: "no-store",
     signal,
   });
-  if (response.status === 401) return null;
+  if (response.status === 401) {
+    if (directMmis && !signal.aborted && storageKey === accountKey)
+      await mmisSession();
+    return null;
+  }
   if (!response.ok)
     throw new Error("MMIS не подтвердил выгрузку оценок для этого аккаунта.");
   if (response.headers.get("X-Diary-Account") !== session.scope) return null;
@@ -401,6 +406,19 @@ async function mmisAccountDialog() {
   try {
     const session = await mmisSession();
     if (!status.isConnected || !modal.open) return;
+    if (directMmis && (!session.connected || session.expired)) {
+      status.textContent = session.expired
+        ? "Сеанс ММИС истёк. Войди снова, чтобы обновить оценки."
+        : "Подключи аккаунт Егорьевского АТК для загрузки зачётной книжки.";
+      actions.innerHTML = `<div class="actions">
+        <button type="button" class="primary" data-action="mmisDirectLogin">Войти в ММИС</button>
+        ${store.mmisGrades ? '<button type="button" class="secondary" data-action="mmisGrades">Сохранённые оценки</button>' : ""}
+        ${session.expired ? '<button type="button" class="secondary" id="mmis-account-logout">Выйти из Diary</button>' : ""}
+        </div>`;
+      const logout = $("#mmis-account-logout");
+      if (logout) logout.onclick = () => signOutMmis(status, logout);
+      return;
+    }
     if (!session.connected) {
       if (!session.providers.length) {
         status.textContent =
@@ -437,19 +455,8 @@ async function mmisAccountDialog() {
     };
     logout.onclick = async () => {
       busy(true);
-      try {
-        const reply = await fetch("/auth/mmis/logout", {
-          method: "POST",
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (!reply.ok) throw new Error();
-        activateMmisSession({ connected: false });
-        if (status.isConnected && modal.open) mmisAccountDialog();
-      } catch {
-        status.textContent = "Не удалось завершить сеанс. Проверь подключение.";
-      } finally {
-        busy(false);
-      }
+      await signOutMmis(status, logout);
+      busy(false);
     };
     if (sync)
       sync.onclick = async () => {
@@ -487,6 +494,23 @@ async function mmisAccountDialog() {
       };
   } catch {
     status.textContent = "Не удалось проверить вход через MMIS.";
+  }
+}
+
+async function signOutMmis(status, button) {
+  button.disabled = true;
+  try {
+    const reply = await fetch("/auth/mmis/logout", {
+      method: "POST",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!reply.ok) throw new Error();
+    activateMmisSession({ connected: false });
+    if (status.isConnected && modal.open) mmisAccountDialog();
+  } catch {
+    status.textContent = "Не удалось завершить сеанс. Попробуй ещё раз.";
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -1286,6 +1310,9 @@ document.addEventListener("click", (e) => {
     case "mmisAccount":
       if (hasMmisAccount) mmisAccountDialog();
       break;
+    case "mmisDirectLogin":
+      if (directMmis) globalThis.DiaryAndroid.signInMmis();
+      break;
     case "mmisGrades":
       if (hasMmisAccount) mmisGradesDialog();
       break;
@@ -1312,6 +1339,11 @@ if (globalThis.DiaryAndroid) {
     currentMmisSession = undefined;
     navigate("settings");
     mmisAccountDialog();
+  };
+  if (directMmis) globalThis.diaryMmisResume = () => {
+    mmisSession().then((session) => {
+      if (session.grades) return refreshMmisGrades(session);
+    }).catch(() => {});
   };
 }
 render();
