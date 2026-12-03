@@ -169,25 +169,75 @@ class Smoke(unittest.TestCase):
         self.settings()
         expect(page.get_by_text("Последняя синхронизация")).to_be_visible()
 
-    def test_college_directory_and_mmis_link(self):
+    def test_groups_and_mmis_link(self):
         page = self.page
         page.get_by_role("button", name="Группы", exact=True).click()
-        expect(page.get_by_role("heading", name="Группы Егорьевского АТК")).to_be_visible()
-        expect(page.locator(".college-group")).to_have_count(10)
-        page.get_by_role("button", name="Показать ещё").click()
-        expect(page.locator(".college-group")).to_have_count(20)
-        page.get_by_role("searchbox", name="Поиск группы").fill("Б2-24")
-        expect(page.locator(".college-group")).to_have_count(1)
-        page.locator(".college-group").click()
-        expect(page.get_by_role("button", name="Б2-24")).to_be_visible()
+        expect(page.get_by_role("heading", name="Мои группы")).to_be_visible()
+        page.get_by_role("button", name="Добавить свою группу").click()
+        page.get_by_label("Название группы").fill("Группа-101")
+        page.get_by_role("button", name="Добавить", exact=True).click()
+        expect(page.get_by_role("button", name="Группа-101")).to_be_visible()
         expect(page.get_by_text("Расписание не добавлено")).to_be_visible()
         page.reload()
-        expect(page.get_by_role("button", name="Б2-24")).to_be_visible()
+        expect(page.get_by_role("button", name="Группа-101")).to_be_visible()
         self.settings()
         page.get_by_role("button", name="Открыть приложение ММИС").click()
         expect(page.get_by_role("link", name="Android · Google Play")).to_have_attribute(
             "href", "https://play.google.com/store/apps/details?id=mmis.mobile"
         )
+
+    def test_account_ui_keeps_imports_with_the_signed_in_student(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.clock.install(time="2026-12-03T11:00:00Z")
+        account = {"scope": "a" * 64}
+
+        def inject_account_page(route):
+            original = route.fetch()
+            html = original.text().replace("<head>", '<head><meta name="diary-mmis-account" content="enabled">')
+            route.fulfill(response=original, body=html)
+
+        def session(route):
+            if account["scope"]:
+                route.fulfill(json={"connected": True, "scope": account["scope"], "name": "Учебное заведение", "csv": True})
+            else:
+                route.fulfill(json={"connected": False, "providers": [{"id": "test", "name": "Учебное заведение"}]})
+
+        def logout(route):
+            account["scope"] = ""
+            route.fulfill(status=204, body="")
+
+        page.route(self.origin + "/docs/", inject_account_page)
+        page.route(self.origin + "/api/mmis/session", session)
+        page.route(self.origin + "/auth/mmis/logout", logout)
+        page.route(self.origin + "/api/mmis/csv", lambda route: route.fulfill(
+            headers={"X-Diary-Account": "a" * 64},
+            content_type="text/csv; charset=utf-8",
+            body=CSV,
+        ))
+        page.goto(self.origin + "/docs/")
+        page.get_by_role("button", name="Настройки", exact=True).click()
+        page.get_by_role("button", name="Аккаунт MMIS").click()
+        page.get_by_role("button", name="Получить данные").click()
+        page.get_by_role("button", name="Синхронизировать", exact=True).click()
+        expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
+        page.get_by_role("button", name="Настройки", exact=True).click()
+        page.get_by_role("button", name="Аккаунт MMIS").click()
+        page.get_by_role("button", name="Выйти из Diary").click()
+        expect(page.get_by_role("link", name="Учебное заведение")).to_have_attribute(
+            "href", "/auth/mmis/start?provider=test"
+        )
+        page.get_by_role("button", name="Закрыть", exact=True).click()
+        page.get_by_role("button", name="Главная", exact=True).click()
+        expect(page.get_by_role("button", name="Демо-группа")).to_be_visible()
+        account["scope"] = "b" * 64
+        page.reload()
+        expect(page.get_by_role("button", name="Демо-группа")).to_be_visible()
+        expect(page.get_by_text("Тест-101", exact=True)).to_have_count(0)
+        account["scope"] = "a" * 64
+        page.reload()
+        expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
 
 
 if __name__ == "__main__":

@@ -784,13 +784,6 @@ button.lesson:hover,
   text-align: right;
   overflow-wrap: anywhere;
 }
-.college-group .muted {
-  display: block;
-  margin-top: 3px;
-}
-.add-lesson[hidden] {
-  display: none;
-}
 button:disabled {
   opacity: 0.65;
   cursor: wait;

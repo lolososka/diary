@@ -1,11 +1,14 @@
-import { getSyncUrl, fetchCsv } from "./sync.js";
-import { collegeGroups } from "./college-groups.js";
-
+import { getSyncUrl, fetchCsv, readCsvResponse } from "./sync.js";
 const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
-const VERSION = "1.0.1";
+const VERSION = "1.1.0";
+const hasMmisAccount = Boolean(
+  document.querySelector('meta[name="diary-mmis-account"]'),
+);
+const localKey = "diary.v1";
+let storageKey = localKey;
 
 const $ = (s) => document.querySelector(s),
   icon = (n) =>
@@ -80,18 +83,22 @@ const daykey = (d) =>
     store.groups.find((g) => g.id === store.group) || store.groups[0],
   key = () => group().id + "@" + daykey(date);
 let storageError = false;
-try {
-  const saved = localStorage.getItem("diary.v1");
-  store = saved
-    ? validateBackup(`{"format":"diary-backup-v1","data":${saved}}`)
-    : structuredClone(initial);
-} catch {
-  store = structuredClone(initial);
-  storageError = true;
+function readStore() {
+  storageError = false;
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (saved)
+      return validateBackup(`{"format":"diary-backup-v1","data":${saved}}`);
+  } catch {
+    storageError = true;
+  }
+  return structuredClone(initial);
 }
+store = readStore();
+
 function save(next = store) {
   try {
-    localStorage.setItem("diary.v1", JSON.stringify(next));
+    localStorage.setItem(storageKey, JSON.stringify(next));
     storageError = false;
     return true;
   } catch {
@@ -251,19 +258,9 @@ function renderGroups() {
   $("#main").innerHTML = `
     <input class="input" id="search" type="search" placeholder="Поиск группы" aria-label="Поиск группы">
     <h2 class="section">Мои группы</h2><div id="glist"></div>
-    <button class="secondary add-lesson" data-action="addGroup">${icon("plus")} Добавить свою группу</button>
-    <h2 class="section">Группы Егорьевского АТК</h2>
-    <p class="note">Учебный год ${collegeGroups.schoolYear}. Источник · ММИС</p>
-    <div id="college-list"></div>
-    <button type="button" class="secondary add-lesson" id="more-groups">Показать ещё</button>`;
+    <button class="secondary add-lesson" data-action="addGroup">${icon("plus")} Добавить свою группу</button>`;
   const search = $("#search");
-  const more = $("#more-groups");
-  const saved = new Set(
-    store.groups.filter((g) => !g.demo).map((g) => g.name.toLowerCase()),
-  );
-  let visible = 10;
-
-  const updateLists = () => {
+  const update = () => {
     const query = search.value.trim().toLowerCase();
     const own = store.groups.filter((g) =>
       g.name.toLowerCase().includes(query),
@@ -274,31 +271,9 @@ function renderGroups() {
           `<button class="group-row" data-group="${esc(g.id)}">${icon("users")}<span>${esc(g.name)}${g.demo ? ' <small class="muted">· пример</small>' : ""}</span>${g.id === store.group ? icon("check") : icon("right")}</button>`,
       )
       .join("");
-    const matches = [];
-    collegeGroups.entries.forEach(([name, specialty, course], index) => {
-      if (
-        !saved.has(name.toLowerCase()) &&
-        `${name} ${specialty} ${course}`.toLowerCase().includes(query)
-      ) {
-        matches.push(
-          `<button class="group-row college-group" data-college-group="${index}">${icon("users")}<span><strong>${esc(name)}</strong><small class="muted">${esc([specialty, course].filter(Boolean).join(" · "))}</small></span>${icon("plus")}</button>`,
-        );
-      }
-    });
-    $("#college-list").innerHTML =
-      matches.slice(0, visible).join("") ||
-      '<p class="note">Подходящих групп нет.</p>';
-    more.hidden = matches.length <= visible;
   };
-  search.oninput = () => {
-    visible = 10;
-    updateLists();
-  };
-  more.onclick = () => {
-    visible += 10;
-    updateLists();
-  };
-  updateLists();
+  search.oninput = update;
+  update();
 }
 function renderSettings() {
   const toggle = (id, ic, label) =>
@@ -316,14 +291,13 @@ function renderSettings() {
     ${toggle("windows", "coffee", "Показывать окна")}
     ${action("users", "Моя группа", "groups", esc(group().name))}
     <h2 class="section">Данные MMIS</h2>
+    ${hasMmisAccount ? action("users", "Аккаунт MMIS", "mmisAccount") : ""}
     ${action("book", "Открыть приложение ММИС", "openMmis")}
     ${action("sync", "Синхронизация по HTTPS", "sync", store.syncUrl ? "" : "Источник не настроен")}
     ${action("calendar", "Импорт CSV", "importData")}
     ${store.lastSync ? `<p class="note">Последняя синхронизация · ${esc(new Date(store.lastSync).toLocaleString("ru-RU"))}</p>` : ""}
     <h2 class="section">Интернет-источники</h2>
-    ${link("http://82.194.246.66/Account/Login.aspx", "MMIS · Электронный журнал (HTTP)")}
-    ${link("https://eatkga.ru/", "Сайт колледжа")}
-    ${link("https://eatkga.ru/internet-rasshirenie/", "Образовательная среда")}
+    ${link("https://mmis.ru/programs/mmis", "ММИС Университет")}
     <h2 class="section">Данные на устройстве</h2>
     ${action("calendar", "Резервная копия", "backup")}
     <div class="setting">${icon("info")}<span>Diary</span><small class="muted">${VERSION}</small></div>`;
@@ -338,6 +312,112 @@ function openMmis() {
     <a class="setting setting-action" href="${MMIS_RUSTORE}" ${target} rel="noopener noreferrer"><span>Android · RuStore</span>${icon("external")}</a>
     ${globalThis.DiaryAndroid ? "" : `<a class="setting setting-action" href="${MMIS_IOS}" ${target} rel="noopener noreferrer"><span>iPhone · App Store</span>${icon("external")}</a>`}
     <div class="actions"><button type="button" class="secondary" data-action="close">Закрыть</button></div>`);
+}
+
+async function mmisSession() {
+  const response = await fetch("/api/mmis/session", {
+    cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error("Не удалось проверить вход через MMIS.");
+  const session = await response.json();
+  if (session.connected && !/^[a-f0-9]{64}$/.test(session.scope || ""))
+    throw new Error("Не удалось открыть хранилище аккаунта.");
+  const nextKey = session.connected
+    ? "diary.mmis.v1." + session.scope
+    : localKey;
+  if (nextKey !== storageKey) {
+    storageKey = nextKey;
+    store = readStore();
+    render();
+  }
+  return session;
+}
+
+async function mmisAccountDialog() {
+  showModal(`<h2>Аккаунт MMIS</h2>
+    <div id="mmis-account-status" role="status"><p class="note">Проверяю вход…</p></div>
+    <div id="mmis-account-actions"></div>
+    <div class="actions"><button type="button" class="secondary" data-action="close">Закрыть</button></div>`);
+  const status = $("#mmis-account-status");
+  const actions = $("#mmis-account-actions");
+  try {
+    const session = await mmisSession();
+    if (!status.isConnected || !modal.open) return;
+    if (!session.connected) {
+      status.textContent =
+        "Выбери учебное заведение. Вход откроется на его сайте MMIS.";
+      actions.innerHTML = session.providers
+        .map(
+          ({ id, name }) =>
+            `<a class="setting setting-action" href="/auth/mmis/start?provider=${encodeURIComponent(id)}"><span>${esc(name)}</span>${icon("external")}</a>`,
+        )
+        .join("");
+      return;
+    }
+    status.textContent = session.csv
+      ? `Вход выполнен · ${session.name}.`
+      : `Вход выполнен · ${session.name}. Выгрузка расписания и оценок ещё не подключена.`;
+    actions.innerHTML = `<div class="actions">${session.csv ? '<button type="button" class="primary" id="mmis-account-sync">Получить данные</button>' : ""}
+      <button type="button" class="secondary" id="mmis-account-logout">Выйти из Diary</button></div>`;
+    const logout = $("#mmis-account-logout");
+    const sync = $("#mmis-account-sync");
+    const busy = (value) => {
+      logout.disabled = value;
+      if (sync) sync.disabled = value;
+    };
+    logout.onclick = async () => {
+      busy(true);
+      try {
+        const reply = await fetch("/auth/mmis/logout", {
+          method: "POST",
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!reply.ok) throw new Error();
+        if (status.isConnected && modal.open) mmisAccountDialog();
+      } catch {
+        status.textContent = "Не удалось завершить сеанс. Проверь подключение.";
+      } finally {
+        busy(false);
+      }
+    };
+    if (sync)
+      sync.onclick = async () => {
+        busy(true);
+        status.textContent = "Получаю данные…";
+        const signal = AbortSignal.timeout(15_000);
+        try {
+          const reply = await fetch("/api/mmis/csv", {
+            cache: "no-store",
+            signal,
+          });
+          if (reply.status === 401) {
+            if (status.isConnected && modal.open) mmisAccountDialog();
+            return;
+          }
+          if (
+            reply.ok &&
+            (reply.headers.get("X-Diary-Account") !== session.scope ||
+              storageKey !== "diary.mmis.v1." + session.scope)
+          ) {
+            if (status.isConnected && modal.open) mmisAccountDialog();
+            return;
+          }
+          const data = prepareImport(await readCsvResponse(reply, signal));
+          if (status.isConnected && modal.open)
+            previewImport(data, { viaAccount: true });
+        } catch (error) {
+          status.textContent =
+            error instanceof TypeError || signal.aborted
+              ? "Источник не ответил. Проверь подключение."
+              : error.message;
+        } finally {
+          busy(false);
+        }
+      };
+  } catch {
+    status.textContent = "Не удалось проверить вход через MMIS.";
+  }
 }
 
 function syncDialog() {
@@ -366,7 +446,7 @@ function syncDialog() {
       const request = fetchCsv(url, token.value.trim(), controller.signal);
       token.value = "";
       const data = prepareImport(await request);
-      if (form.isConnected && modal.open) previewImport(data, url);
+      if (form.isConnected && modal.open) previewImport(data, { syncUrl: url });
     } catch (error) {
       if (!modal.open) return;
       message.textContent = controller.signal.aborted
@@ -611,7 +691,8 @@ function prepareImport(input) {
   for (const d of days.values()) d.lessons.sort((a, b) => a.number - b.number);
   return { days: [...days.values()], total };
 }
-function applyImport(prepared, syncUrl) {
+function applyImport(prepared, { syncUrl, viaAccount } = {}) {
+  const synchronized = Boolean(syncUrl || viaAccount);
   const next = structuredClone(store);
   const stamp = new Date().toISOString();
   const existing = new Map(
@@ -642,7 +723,7 @@ function applyImport(prepared, syncUrl) {
       }
       return clean;
     });
-    if (syncUrl) {
+    if (synchronized) {
       next.syncedDays[k] = stamp;
       delete next.imports[k];
     } else {
@@ -653,8 +734,8 @@ function applyImport(prepared, syncUrl) {
   if (Object.keys(next.days).length > 15_000)
     throw new Error("Слишком много дней. Допустимо до 15 000.");
   next.group = firstId;
-  if (syncUrl) {
-    next.syncUrl = syncUrl;
+  if (synchronized) {
+    if (syncUrl) next.syncUrl = syncUrl;
     next.lastSync = stamp;
   } else next.lastImport = stamp;
   if (!save(next))
@@ -665,7 +746,7 @@ function applyImport(prepared, syncUrl) {
   date = new Date(prepared.days[0].date + "T12:00:00");
   render();
   window.scrollTo(0, 0);
-  notify(syncUrl ? "Данные синхронизированы" : "Данные импортированы");
+  notify(synchronized ? "Данные синхронизированы" : "Данные импортированы");
 }
 function cryptoId() {
   return (
@@ -701,7 +782,7 @@ function importDialog() {
   };
 }
 
-function previewImport(data, syncUrl) {
+function previewImport(data, options = {}) {
   const names = new Map(
     data.days.map((d) => [d.groupName.toLowerCase(), d.groupName]),
   );
@@ -710,10 +791,10 @@ function previewImport(data, syncUrl) {
     <p class="note">${esc([...names.values()].slice(0, 5).join(", "))}</p>
     <p class="note">Расписание указанных групп и дат будет обновлено. Пустая ячейка сохраняет оценку по тому же предмету и номеру пары. Прочерк сбрасывает оценку.</p>
     <p class="note" role="status" id="applyMsg"></p>
-    <div class="actions"><button class="secondary" data-action="close">Отмена</button><button class="primary" id="applyImport">${syncUrl ? "Синхронизировать" : "Импортировать"}</button></div>`);
+    <div class="actions"><button class="secondary" data-action="close">Отмена</button><button class="primary" id="applyImport">${options.syncUrl || options.viaAccount ? "Синхронизировать" : "Импортировать"}</button></div>`);
   $("#applyImport").onclick = () => {
     try {
-      applyImport(data, syncUrl);
+      applyImport(data, options);
     } catch (error) {
       $("#applyMsg").textContent = error.message;
     }
@@ -910,11 +991,6 @@ document.addEventListener("click", (e) => {
     }
     return;
   }
-  if (d.collegeGroup !== undefined) {
-    const entry = collegeGroups.entries[Number(d.collegeGroup)];
-    if (entry) selectNewGroup("g" + cryptoId(), entry[0]);
-    return;
-  }
   if (d.toggle) {
     const next = { ...store, [d.toggle]: !store[d.toggle] };
     if (save(next)) {
@@ -965,6 +1041,9 @@ document.addEventListener("click", (e) => {
     case "openMmis":
       openMmis();
       break;
+    case "mmisAccount":
+      if (hasMmisAccount) mmisAccountDialog();
+      break;
     case "backup":
       backupDialog();
       break;
@@ -981,6 +1060,14 @@ globalThis.diaryBack = () => {
   return true;
 };
 render();
+if (hasMmisAccount) mmisSession().catch(() => {});
+if (
+  hasMmisAccount &&
+  new URLSearchParams(location.search).get("mmis") === "cancelled"
+) {
+  history.replaceState(null, "", "/");
+  notify("Вход в MMIS отменён");
+}
 if (
   !globalThis.DiaryAndroid &&
   "serviceWorker" in navigator &&

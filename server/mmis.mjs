@@ -1,0 +1,367 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
+
+const STATE_COOKIE = "__Host-diary-oauth";
+const SESSION_COOKIE = "__Host-diary-session";
+const STATE_TTL = 300;
+const SESSION_TTL = 1800;
+const MAX_ACTIVE = 2000;
+const MAX_CSV = 2_000_000;
+const callbackPath = "/auth/mmis/callback";
+const site = new URL("../docs/", import.meta.url);
+const files = new Map([
+  ["/index.html", "text/html; charset=utf-8"],
+  ["/app.js", "text/javascript; charset=utf-8"],
+  ["/sync.js", "text/javascript; charset=utf-8"],
+  ["/style.css", "text/css; charset=utf-8"],
+  ["/sw.js", "text/javascript; charset=utf-8"],
+  ["/manifest.webmanifest", "application/manifest+json"],
+  ["/assets/diary.svg", "image/svg+xml"],
+  ["/assets/icons.svg", "image/svg+xml"],
+  ["/assets/diary-192.png", "image/png"],
+  ["/assets/diary-512.png", "image/png"],
+  ["/assets/manrope-cyrillic.woff2", "font/woff2"],
+  ["/assets/manrope-latin.woff2", "font/woff2"],
+]);
+
+function httpsOrigin(value, name) {
+  const url = new URL(value);
+  if (
+    url.protocol !== "https:" ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash ||
+    url.username ||
+    url.password
+  )
+    throw new Error(name + " must be an HTTPS origin.");
+  return url.origin;
+}
+
+function providerConfig(entry) {
+  if (!entry || typeof entry !== "object")
+    throw new Error("Missing MMIS provider configuration.");
+  const { id, name, clientId, clientSecret, csvPath } = entry;
+  if (
+    typeof id !== "string" ||
+    !/^[a-z0-9-]{1,48}$/.test(id) ||
+    typeof name !== "string" ||
+    !name.trim() ||
+    name.length > 100
+  )
+    throw new Error("Invalid MMIS provider ID or name.");
+  const origin = httpsOrigin(entry.origin, "MMIS provider origin");
+  if (
+    typeof clientId !== "string" ||
+    !clientId.trim() ||
+    typeof clientSecret !== "string" ||
+    !clientSecret.trim()
+  )
+    throw new Error("Missing MMIS OAuth client credentials.");
+  let csv;
+  if (csvPath) {
+    csv = new URL(csvPath, origin);
+    if (
+      typeof csvPath !== "string" ||
+      !csvPath.startsWith("/") ||
+      csv.origin !== origin ||
+      csv.search ||
+      csv.hash ||
+      csv.username ||
+      csv.password
+    )
+      throw new Error("CSV must be an authorized path on the provider origin.");
+  }
+  return { id, name: name.trim(), origin, clientId, clientSecret, csv };
+}
+
+function configFor(settings) {
+  const publicOrigin = httpsOrigin(settings.DIARY_ORIGIN, "DIARY_ORIGIN");
+  let entries;
+  try {
+    entries = JSON.parse(settings.MMIS_PROVIDERS || "[]");
+  } catch {
+    throw new Error("MMIS_PROVIDERS is not valid JSON.");
+  }
+  if (!Array.isArray(entries) || !entries.length || entries.length > 50)
+    throw new Error("Configure between one and 50 MMIS providers.");
+  const providers = new Map();
+  for (const entry of entries) {
+    const provider = providerConfig(entry);
+    if (providers.has(provider.id))
+      throw new Error("Duplicate MMIS provider ID.");
+    providers.set(provider.id, provider);
+  }
+  return { publicOrigin, providers };
+}
+
+function cookie(name, value, maxAge) {
+  return (
+    name +
+    "=" +
+    value +
+    "; Path=/; Max-Age=" +
+    maxAge +
+    "; Secure; HttpOnly; SameSite=Lax"
+  );
+}
+
+function cookieValue(request, name) {
+  const field = (request.headers.cookie || "")
+    .split(/;\s*/)
+    .find((entry) => entry.startsWith(name + "="));
+  const value = field?.slice(name.length + 1);
+  return /^[a-f0-9]{64}$/.test(value || "") ? value : "";
+}
+
+function freshKey() {
+  return randomBytes(32).toString("hex");
+}
+
+function activeRecord(records, key) {
+  const now = Date.now();
+  for (const [id, record] of records) {
+    if (record.expiresAt <= now) records.delete(id);
+  }
+  return records.get(key);
+}
+
+function reply(res, status, body, type = "text/plain; charset=utf-8") {
+  res.writeHead(status, { "Content-Type": type });
+  res.end(body);
+}
+
+function json(res, status, value) {
+  reply(res, status, JSON.stringify(value), "application/json; charset=utf-8");
+}
+
+function redirect(res, destination) {
+  res.writeHead(303, { Location: destination });
+  res.end();
+}
+
+async function boundedBody(response, limit) {
+  if (Number(response.headers.get("content-length")) > limit || !response.body)
+    throw new Error("Invalid upstream response size.");
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > limit) throw new Error("Upstream response exceeds limit.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+async function fetchUpstream(address, accept, accessToken) {
+  const headers = { Accept: accept };
+  if (accessToken) headers.Authorization = "Bearer " + accessToken;
+  return fetch(address, {
+    headers,
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+}
+
+export function createDiaryServer(settings) {
+  const cfg = configFor(settings);
+  const callback = new URL(callbackPath, cfg.publicOrigin).href;
+  const pending = new Map();
+  const sessions = new Map();
+
+  return createServer(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    try {
+      const { pathname, searchParams } = new URL(req.url, cfg.publicOrigin);
+      const method = req.method;
+      if (pathname === "/auth/mmis/start" && method === "GET") {
+        const provider = cfg.providers.get(searchParams.get("provider"));
+        if (!provider)
+          return reply(res, 400, "Выбери учебное заведение в Diary.");
+        const browser = cookieValue(req, STATE_COOKIE);
+        activeRecord(pending, browser);
+        if (pending.size >= MAX_ACTIVE)
+          return reply(res, 503, "Попробуй войти позже.");
+        if (browser) pending.delete(browser);
+        const id = freshKey();
+        const state = freshKey();
+        pending.set(id, {
+          state,
+          provider,
+          expiresAt: Date.now() + STATE_TTL * 1000,
+        });
+        const authorize = new URL("/WebApp/", provider.origin);
+        const params = new URLSearchParams({
+          client_id: provider.clientId,
+          redirect_uri: callback,
+          state,
+        });
+        authorize.hash = "/Authorize?" + params.toString();
+        res.setHeader("Set-Cookie", cookie(STATE_COOKIE, id, STATE_TTL));
+        return redirect(res, authorize.href);
+      }
+
+      if (pathname === callbackPath && method === "GET") {
+        const id = cookieValue(req, STATE_COOKIE);
+        const record = activeRecord(pending, id);
+        const state = searchParams.get("state") || "";
+        if (
+          !record ||
+          !/^[a-f0-9]{64}$/.test(state) ||
+          !timingSafeEqual(Buffer.from(state), Buffer.from(record.state))
+        )
+          return reply(
+            res,
+            400,
+            "Сеанс входа истёк. Начни вход в Diary заново.",
+          );
+        pending.delete(id);
+        const expiredState = cookie(STATE_COOKIE, "", 0);
+        res.setHeader("Set-Cookie", expiredState);
+        if (searchParams.has("error")) return redirect(res, "/?mmis=cancelled");
+        const code = searchParams.get("code");
+        if (!code || code.length > 2000)
+          return reply(res, 400, "MMIS не вернул код входа.");
+        const previous = cookieValue(req, SESSION_COOKIE);
+        activeRecord(sessions, previous);
+        if (sessions.size >= MAX_ACTIVE && !sessions.has(previous))
+          return reply(
+            res,
+            503,
+            "Слишком много активных сеансов. Попробуй позже.",
+          );
+
+        const { provider } = record;
+        const exchange = new URL("/api/auth/OAuth/Token", provider.origin);
+        exchange.search = new URLSearchParams({
+          client_id: provider.clientId,
+          client_secret: provider.clientSecret,
+          redirect_uri: callback,
+          code,
+        }).toString();
+        const response = await fetchUpstream(exchange, "application/json");
+        if (!response.ok) return reply(res, 502, "MMIS не подтвердил вход.");
+        const data = JSON.parse(
+          (await boundedBody(response, 65_536)).toString("utf8"),
+        );
+        const subjectId = data?.user?.userID;
+        if (
+          typeof data?.access_token !== "string" ||
+          !/^[\x21-\x7e]{1,8192}$/.test(data.access_token) ||
+          !Number.isSafeInteger(subjectId) ||
+          subjectId === 0
+        )
+          return reply(res, 502, "MMIS вернул неполный ответ.");
+        const idNew = freshKey();
+        const scope = createHmac("sha256", provider.clientSecret)
+          .update(provider.id + ":" + String(subjectId))
+          .digest("hex");
+        sessions.delete(previous);
+        if (sessions.size >= MAX_ACTIVE)
+          return reply(
+            res,
+            503,
+            "Слишком много активных сеансов. Попробуй позже.",
+          );
+        sessions.set(idNew, {
+          provider,
+          scope,
+          token: data.access_token,
+          expiresAt: Date.now() + SESSION_TTL * 1000,
+        });
+        res.setHeader("Set-Cookie", [
+          expiredState,
+          cookie(SESSION_COOKIE, idNew, SESSION_TTL),
+        ]);
+        return redirect(res, "/");
+      }
+
+      const id = cookieValue(req, SESSION_COOKIE);
+      if (pathname === "/api/mmis/session" && method === "GET") {
+        const session = activeRecord(sessions, id);
+        if (session)
+          return json(res, 200, {
+            connected: true,
+            scope: session.scope,
+            name: session.provider.name,
+            csv: Boolean(session.provider.csv),
+          });
+        const providers = [...cfg.providers.values()].map(
+          ({ id: providerId, name }) => ({ id: providerId, name }),
+        );
+        return json(res, 200, { connected: false, providers });
+      }
+
+      if (pathname === "/auth/mmis/logout" && method === "POST") {
+        if (req.headers.origin !== cfg.publicOrigin)
+          return reply(res, 403, "Источник запроса недопустим.");
+        sessions.delete(id);
+        res.setHeader("Set-Cookie", cookie(SESSION_COOKIE, "", 0));
+        return reply(res, 204, "");
+      }
+
+      if (pathname === "/api/mmis/csv" && method === "GET") {
+        const session = activeRecord(sessions, id);
+        if (!session) return reply(res, 401, "Войди через MMIS.");
+        if (!session.provider.csv)
+          return reply(res, 503, "Выгрузка ещё не подключена.");
+        const response = await fetchUpstream(
+          session.provider.csv,
+          "text/csv",
+          session.token,
+        );
+        if (response.status === 401 || response.status === 403) {
+          sessions.delete(id);
+          res.setHeader("Set-Cookie", cookie(SESSION_COOKIE, "", 0));
+          return reply(res, 401, "Доступ истёк. Войди через MMIS ещё раз.");
+        }
+        if (
+          !response.ok ||
+          !/^text\/csv(?:\s*;|$)/i.test(
+            response.headers.get("content-type") || "",
+          )
+        )
+          return reply(res, 502, "MMIS не вернул выгрузку.");
+        const body = await boundedBody(response, MAX_CSV);
+        res.setHeader("X-Diary-Account", session.scope);
+        return reply(res, 200, body, "text/csv; charset=utf-8");
+      }
+
+      const file = pathname === "/" ? "/index.html" : pathname;
+      if ((method === "GET" || method === "HEAD") && files.has(file)) {
+        let body = await readFile(new URL(file.slice(1), site));
+        if (file === "/index.html") {
+          body = body
+            .toString("utf8")
+            .replace(
+              "<head>",
+              '<head><meta name="diary-mmis-account" content="enabled">',
+            );
+        } else {
+          res.setHeader("Cache-Control", "no-cache");
+        }
+        return reply(res, 200, method === "HEAD" ? "" : body, files.get(file));
+      }
+      return reply(res, 404, "Страница не найдена.");
+    } catch {
+      // Не пишем URL обмена, cookies и ответы поставщика в журналы.
+      if (!res.headersSent) reply(res, 502, "Не удалось связаться с MMIS.");
+      else res.end();
+    }
+  });
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  const port = Number(process.env.DIARY_PORT || 8080);
+  const server = createDiaryServer(process.env);
+  server.listen(port, "127.0.0.1", () =>
+    console.log("Diary listens on 127.0.0.1:" + port),
+  );
+}
