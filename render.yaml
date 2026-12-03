@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: diary-mmis
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /healthz
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: DIARY_ALLOW_UNCONFIGURED
+        value: "true"

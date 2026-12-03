@@ -352,6 +352,11 @@ async function mmisAccountDialog() {
     const session = await mmisSession();
     if (!status.isConnected || !modal.open) return;
     if (!session.connected) {
+      if (!session.providers.length) {
+        status.textContent =
+          "Вход через ММИС пока не подключён. Можно пользоваться расписанием и импортом CSV.";
+        return;
+      }
       status.textContent =
         "Выбери учебное заведение. Вход откроется на его сайте MMIS.";
       actions.innerHTML = session.providers

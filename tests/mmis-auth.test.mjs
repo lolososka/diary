@@ -234,6 +234,32 @@ test("strict HTTPS provider configuration and no open redirect", async () => {
   assert.equal(await (await call("/healthz")).text(), "ok");
 });
 
+test("Render can start before MMIS is configured, with the login endpoints closed", async () => {
+  const bootstrap = {
+    RENDER: "true",
+    RENDER_EXTERNAL_URL: "https://diary-mmis.onrender.com",
+  };
+  assert.throws(() => createDiaryServer(bootstrap));
+  const url = await listen(
+    createDiaryServer({
+      ...bootstrap,
+      DIARY_ALLOW_UNCONFIGURED: "true",
+    }),
+    "http",
+  );
+  assert.equal((await fetch(url + "/healthz")).status, 200);
+  assert.deepEqual(await (await fetch(url + "/api/mmis/session")).json(), {
+    connected: false,
+    configured: false,
+    providers: [],
+  });
+  assert.equal(
+    (await fetch(url + "/auth/mmis/start", { redirect: "manual" })).status,
+    503,
+  );
+  assert.equal((await fetch(url + "/api/mmis/grades")).status, 401);
+});
+
 test("OAuth state is single-use, providers and student data are isolated, logout removes only its session", async () => {
   const html = await (await call("/")).text();
   assert.match(html, /name="diary-mmis-account" content="enabled"/);

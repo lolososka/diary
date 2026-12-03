@@ -88,14 +88,24 @@ function providerConfig(entry) {
 }
 
 function configFor(settings) {
-  const publicOrigin = httpsOrigin(settings.DIARY_ORIGIN, "DIARY_ORIGIN");
+  const renderOrigin =
+    settings.RENDER === "true" ? settings.RENDER_EXTERNAL_URL : undefined;
+  const publicOrigin = httpsOrigin(
+    settings.DIARY_ORIGIN || renderOrigin,
+    "DIARY_ORIGIN",
+  );
   let entries;
   try {
     entries = JSON.parse(settings.MMIS_PROVIDERS || "[]");
   } catch {
     throw new Error("MMIS_PROVIDERS is not valid JSON.");
   }
-  if (!Array.isArray(entries) || !entries.length || entries.length > 50)
+  const minimum = settings.DIARY_ALLOW_UNCONFIGURED === "true" ? 0 : 1;
+  if (
+    !Array.isArray(entries) ||
+    entries.length < minimum ||
+    entries.length > 50
+  )
     throw new Error("Configure between one and 50 MMIS providers.");
   const providers = new Map();
   for (const entry of entries) {
@@ -191,6 +201,8 @@ export function createDiaryServer(settings) {
       if (pathname === "/healthz" && method === "GET")
         return reply(res, 200, "ok");
       if (pathname === "/auth/mmis/start" && method === "GET") {
+        if (!cfg.providers.size)
+          return reply(res, 503, "Вход через ММИС пока не подключён.");
         const provider = cfg.providers.get(searchParams.get("provider"));
         if (!provider)
           return reply(res, 400, "Выбери учебное заведение в Diary.");
@@ -307,7 +319,11 @@ export function createDiaryServer(settings) {
         const providers = [...cfg.providers.values()].map(
           ({ id: providerId, name }) => ({ id: providerId, name }),
         );
-        return json(res, 200, { connected: false, providers });
+        return json(res, 200, {
+          connected: false,
+          configured: providers.length > 0,
+          providers,
+        });
       }
 
       if (pathname === "/auth/mmis/logout" && method === "POST") {
@@ -391,8 +407,11 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  const port = Number(process.env.DIARY_PORT || 8080);
-  const bind = process.env.DIARY_BIND || "127.0.0.1";
+  const render = process.env.RENDER === "true";
+  const port = Number(
+    process.env.DIARY_PORT || (render ? process.env.PORT : "") || 8080,
+  );
+  const bind = process.env.DIARY_BIND || (render ? "0.0.0.0" : "127.0.0.1");
   if (bind !== "127.0.0.1" && bind !== "0.0.0.0")
     throw new Error("Invalid DIARY_BIND.");
   const server = createDiaryServer(process.env);
