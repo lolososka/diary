@@ -1,0 +1,9 @@
+.idea/
+__pycache__/
+node_modules/
+*.apk
+*.idsig
+*.jks
+*.keystore
+*.p12
+.env

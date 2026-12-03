@@ -1,0 +1,174 @@
+"""Check the Diary UI, offline startup, and a protected CSV sync over HTTPS."""
+import functools
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import tempfile
+from threading import Thread
+import unittest
+
+from playwright.sync_api import expect, sync_playwright
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CSV = """Группа;Дата;Пара;Предмет;Преподаватель;Кабинет;Оценка
+Тест-101;2026-12-03;3;Физика;Иванова Анна Александровна;312;2
+Тест-101;2026-12-03;5;Математика;Смирнов Павел Олегович;409;-
+Тест-101;2026-12-04;0;Нет пар;;;
+Тест-101;2026-12-05;4;История;Орлова Анна Петровна;211;5
+"""
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def cors(self):
+        self.send_header("Access-Control-Allow-Origin", self.server.web_origin)
+        self.send_header("Access-Control-Allow-Headers", "Authorization")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.cors()
+        self.end_headers()
+
+    def do_GET(self):
+        token = self.headers.get("Authorization")
+        status = 200 if token == "Bearer fixture-token" else 401
+        self.send_response(status)
+        self.cors()
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.end_headers()
+        if status == 200:
+            self.wfile.write(CSV.encode())
+
+    def log_message(self, _format, *_args):
+        pass
+
+
+def start_server(handler, tls=None):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    if tls:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+    Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class Smoke(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cert, key = Path(tmp.name) / "cert.pem", Path(tmp.name) / "key.pem"
+        subprocess.run(
+            [os.environ.get("OPENSSL", "openssl"), "req", "-x509", "-newkey", "rsa:2048",
+             "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout", key, "-out", cert],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        for server in (
+            start_server(functools.partial(SimpleHTTPRequestHandler, directory=ROOT)),
+            start_server(Fixture, tls),
+        ):
+            cls.addClassCleanup(server.server_close)
+            cls.addClassCleanup(server.shutdown)
+            if isinstance(server.socket, ssl.SSLSocket):
+                cls.source = f"https://127.0.0.1:{server.server_port}/schedule"
+                server.web_origin = cls.origin
+            else:
+                cls.origin = f"http://127.0.0.1:{server.server_port}"
+        pw = sync_playwright().start()
+        cls.addClassCleanup(pw.stop)
+        cls.browser = pw.chromium.launch(executable_path=os.environ.get("CHROME_EXECUTABLE"))
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        self.context = self.browser.new_context(
+            viewport={"width": 390, "height": 844}, ignore_https_errors=True, reduced_motion="reduce",
+        )
+        self.addCleanup(self.context.close)
+        self.page = self.context.new_page()
+        self.page.clock.install(time="2026-12-03T11:00:00Z")
+        self.errors = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.page.goto(self.origin + "/docs/")
+        expect(self.page.get_by_role("heading", name="Дневник")).to_be_visible()
+        self.addCleanup(lambda: self.assertEqual(self.errors, []))
+
+    def settings(self):
+        self.page.get_by_role("button", name="Настройки", exact=True).click()
+
+    def test_schedule_offline_and_layout(self):
+        page = self.page
+        self.assertEqual(page.locator(".lesson").count(), 5)
+        expect(page.locator(".grade.red")).to_have_text("2")
+        expect(page.locator(".grade.blue")).to_have_text("—")
+        page.get_by_role("button", name="Вся неделя").click()
+        expect(page.locator(".day.off")).to_have_count(2)
+        expect(page.locator(".day.short")).to_have_count(2)
+        expect(page.locator(".lesson.free")).to_contain_text("Окно")
+        for width in (320, 390, 1080):
+            page.set_viewport_size({"width": width, "height": 850})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        page.evaluate("navigator.serviceWorker.ready")
+        page.wait_for_function("Boolean(navigator.serviceWorker.controller)")
+        self.context.set_offline(True)
+        page.reload()
+        expect(page.locator(".lesson")).to_have_count(5)
+        expect(page.locator(".teacher").first).to_have_text("Иванова Елена Викторовна")
+        self.assertTrue(page.evaluate("document.fonts.ready.then(() => document.fonts.check('700 14px Manrope', 'Дневник'))"))
+
+    def test_csv_and_backup(self):
+        page = self.page
+        self.settings()
+        page.get_by_role("button", name="Импорт CSV").click()
+        page.locator("#csvFile").set_input_files({
+            "name": "sample.csv", "mimeType": "text/csv", "buffer": CSV.encode()
+        })
+        expect(page.locator("#csvText")).to_have_value(CSV)
+        page.get_by_role("button", name="Проверить").click()
+        page.get_by_role("button", name="Импортировать", exact=True).click()
+        expect(page.locator(".lesson.free")).to_contain_text("Окно")
+        page.locator('[data-date="2026-12-04"]').click()
+        expect(page.locator(".empty")).to_have_text("Нет пар")
+        page.locator('[data-date="2026-12-05"]').click()
+        expect(page.locator(".lesson")).to_have_count(1)
+        expect(page.locator(".lesson")).to_contain_text("История")
+        self.settings()
+        page.get_by_role("button", name="Резервная копия").click()
+        with page.expect_download() as downloaded:
+            page.get_by_role("button", name="Скачать").click()
+        backup = downloaded.value.path().read_bytes()
+        page.locator("#restoreFile").set_input_files({
+            "name": "backup.json", "mimeType": "application/json", "buffer": backup
+        })
+        page.get_by_role("button", name="Восстановить из текста").click()
+        page.get_by_role("button", name="Восстановить", exact=True).click()
+        expect(page.locator(".teacher").first).to_have_text("Иванова Анна Александровна")
+
+    def test_protected_https_sync(self):
+        page = self.page
+        self.settings()
+        page.get_by_role("button", name="Синхронизация по HTTPS").click()
+        page.locator("#syncUrl").fill("http://127.0.0.1:1234")
+        page.get_by_role("button", name="Получить данные").click()
+        expect(page.locator("#syncMsg")).to_contain_text("Нужен HTTPS")
+        page.locator("#syncUrl").fill(self.source)
+        page.get_by_role("button", name="Получить данные").click()
+        expect(page.locator("#syncMsg")).to_contain_text("отклонил запрос")
+        page.locator("#syncToken").fill("fixture-token")
+        page.get_by_role("button", name="Получить данные").click()
+        page.get_by_role("button", name="Синхронизировать", exact=True).click()
+        expect(page.locator(".grade.red")).to_have_text("2")
+        expect(page.get_by_text("Источник · MMIS")).to_be_visible()
+        page.reload()
+        expect(page.locator(".teacher").first).to_have_text("Иванова Анна Александровна")
+        expect(page.locator(".grade.blue")).to_have_text("—")
+        self.assertNotIn("fixture-token", page.evaluate("localStorage.getItem('diary.v1')"))
+        self.settings()
+        expect(page.get_by_text("Последняя синхронизация")).to_be_visible()
+
+
+if __name__ == "__main__":
+    unittest.main()
