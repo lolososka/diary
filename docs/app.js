@@ -408,7 +408,7 @@ async function mmisAccountDialog() {
         return;
       }
       status.textContent =
-        "Выбери учебное заведение. Вход откроется на его сайте MMIS.";
+        "Выбери учебное заведение для входа в ММИС.";
       actions.innerHTML = session.providers
         .map(
           ({ id, name }) =>
@@ -532,7 +532,7 @@ function mmisGradesDialog(imported = false) {
               })
             : "Без даты";
           const detail = mark.teacher || teacher;
-          const score = mark.value === null ? "—" : number.format(mark.value);
+          const score = mark.label || (mark.value === null ? "—" : number.format(mark.value));
           const color =
             mark.value === 2 ? "red" : mark.value === null ? "blue" : "";
           return `<div class="lesson"><div class="subject"><strong>${esc(label)}</strong>${mark.kind ? `<span class="teacher">${esc(mark.kind)}</span>` : ""}${detail ? `<span class="teacher">${esc(detail)}</span>` : ""}</div><span class="grade grade-mm ${color}">${esc(score)}</span></div>`;

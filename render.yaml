@@ -11,3 +11,7 @@ services:
         value: "8080"
       - key: DIARY_ALLOW_UNCONFIGURED
         value: "true"
+      - key: DIARY_SCOPE_SECRET
+        generateValue: true
+      - key: MMIS_PROVIDERS
+        value: '[{"id":"eatk","name":"Егорьевский АТК","mode":"password","origin":"http://82.194.246.66"}]'
