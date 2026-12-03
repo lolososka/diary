@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { normalizeGrades } from "../docs/grades.js";
+import { reportMmisReachability } from "./mmis-probe.mjs";
 
 const STATE_COOKIE = "__Host-diary-oauth";
 const SESSION_COOKIE = "__Host-diary-session";
@@ -494,7 +495,12 @@ if (
   if (bind !== "127.0.0.1" && bind !== "0.0.0.0")
     throw new Error("Invalid DIARY_BIND.");
   const server = createDiaryServer(process.env);
-  server.listen(port, bind, () =>
-    console.log("Diary listens on " + bind + ":" + port),
-  );
+  server.listen(port, bind, () => {
+    console.log("Diary listens on " + bind + ":" + port);
+    if (render && process.env.DIARY_MMIS_STARTUP_PROBE !== "false") {
+      void reportMmisReachability().catch(() =>
+        console.warn("[mmis-startup] Probe could not run"),
+      );
+    }
+  });
 }
