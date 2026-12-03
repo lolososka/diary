@@ -2,19 +2,21 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
+import { normalizeGrades } from "../docs/grades.js";
 
 const STATE_COOKIE = "__Host-diary-oauth";
 const SESSION_COOKIE = "__Host-diary-session";
 const STATE_TTL = 300;
 const SESSION_TTL = 1800;
 const MAX_ACTIVE = 2000;
-const MAX_CSV = 2_000_000;
+const MAX_EXPORT = 2_000_000;
 const callbackPath = "/auth/mmis/callback";
 const site = new URL("../docs/", import.meta.url);
 const files = new Map([
   ["/index.html", "text/html; charset=utf-8"],
   ["/app.js", "text/javascript; charset=utf-8"],
   ["/sync.js", "text/javascript; charset=utf-8"],
+  ["/grades.js", "text/javascript; charset=utf-8"],
   ["/style.css", "text/css; charset=utf-8"],
   ["/sw.js", "text/javascript; charset=utf-8"],
   ["/manifest.webmanifest", "application/manifest+json"],
@@ -40,10 +42,30 @@ function httpsOrigin(value, name) {
   return url.origin;
 }
 
+function exportUrl(path, origin) {
+  if (path == null || path === "") return;
+  if (typeof path !== "string" || !path.startsWith("/"))
+    throw new Error(
+      "Export must be an authorized path on the provider origin.",
+    );
+  const url = new URL(path, origin);
+  if (
+    url.origin !== origin ||
+    url.search ||
+    url.hash ||
+    url.username ||
+    url.password
+  )
+    throw new Error(
+      "Export must be an authorized path on the provider origin.",
+    );
+  return url;
+}
+
 function providerConfig(entry) {
   if (!entry || typeof entry !== "object")
     throw new Error("Missing MMIS provider configuration.");
-  const { id, name, clientId, clientSecret, csvPath } = entry;
+  const { id, name, clientId, clientSecret, csvPath, gradesPath } = entry;
   if (
     typeof id !== "string" ||
     !/^[a-z0-9-]{1,48}$/.test(id) ||
@@ -60,21 +82,9 @@ function providerConfig(entry) {
     !clientSecret.trim()
   )
     throw new Error("Missing MMIS OAuth client credentials.");
-  let csv;
-  if (csvPath) {
-    csv = new URL(csvPath, origin);
-    if (
-      typeof csvPath !== "string" ||
-      !csvPath.startsWith("/") ||
-      csv.origin !== origin ||
-      csv.search ||
-      csv.hash ||
-      csv.username ||
-      csv.password
-    )
-      throw new Error("CSV must be an authorized path on the provider origin.");
-  }
-  return { id, name: name.trim(), origin, clientId, clientSecret, csv };
+  const csv = exportUrl(csvPath, origin);
+  const grades = exportUrl(gradesPath, origin);
+  return { id, name: name.trim(), origin, clientId, clientSecret, csv, grades };
 }
 
 function configFor(settings) {
@@ -178,6 +188,8 @@ export function createDiaryServer(settings) {
     try {
       const { pathname, searchParams } = new URL(req.url, cfg.publicOrigin);
       const method = req.method;
+      if (pathname === "/healthz" && method === "GET")
+        return reply(res, 200, "ok");
       if (pathname === "/auth/mmis/start" && method === "GET") {
         const provider = cfg.providers.get(searchParams.get("provider"));
         if (!provider)
@@ -270,6 +282,7 @@ export function createDiaryServer(settings) {
         sessions.set(idNew, {
           provider,
           scope,
+          subjectId,
           token: data.access_token,
           expiresAt: Date.now() + SESSION_TTL * 1000,
         });
@@ -289,6 +302,7 @@ export function createDiaryServer(settings) {
             scope: session.scope,
             name: session.provider.name,
             csv: Boolean(session.provider.csv),
+            grades: Boolean(session.provider.grades),
           });
         const providers = [...cfg.providers.values()].map(
           ({ id: providerId, name }) => ({ id: providerId, name }),
@@ -304,14 +318,24 @@ export function createDiaryServer(settings) {
         return reply(res, 204, "");
       }
 
-      if (pathname === "/api/mmis/csv" && method === "GET") {
+      if (
+        (pathname === "/api/mmis/csv" || pathname === "/api/mmis/grades") &&
+        method === "GET"
+      ) {
         const session = activeRecord(sessions, id);
         if (!session) return reply(res, 401, "Войди через MMIS.");
-        if (!session.provider.csv)
-          return reply(res, 503, "Выгрузка ещё не подключена.");
+        const grades = pathname.endsWith("/grades");
+        const destination = grades
+          ? session.provider.grades
+          : session.provider.csv;
+        const format = grades ? "application/json" : "text/csv";
+        const contentType = grades
+          ? /^application\/json(?:\s*;|$)/i
+          : /^text\/csv(?:\s*;|$)/i;
+        if (!destination) return reply(res, 503, "Выгрузка ещё не подключена.");
         const response = await fetchUpstream(
-          session.provider.csv,
-          "text/csv",
+          destination,
+          format,
           session.token,
         );
         if (response.status === 401 || response.status === 403) {
@@ -321,12 +345,20 @@ export function createDiaryServer(settings) {
         }
         if (
           !response.ok ||
-          !/^text\/csv(?:\s*;|$)/i.test(
-            response.headers.get("content-type") || "",
-          )
+          !contentType.test(response.headers.get("content-type") || "")
         )
           return reply(res, 502, "MMIS не вернул выгрузку.");
-        const body = await boundedBody(response, MAX_CSV);
+        const body = await boundedBody(response, MAX_EXPORT);
+        if (sessions.get(id) !== session)
+          return reply(res, 401, "Сеанс завершён.");
+        if (grades) {
+          const result = JSON.parse(body.toString("utf8"));
+          if (result?.studentId !== session.subjectId)
+            return reply(res, 403, "Источник не подтвердил владельца оценок.");
+          const subjects = normalizeGrades(result.subjects);
+          res.setHeader("X-Diary-Account", session.scope);
+          return json(res, 200, { subjects });
+        }
         res.setHeader("X-Diary-Account", session.scope);
         return reply(res, 200, body, "text/csv; charset=utf-8");
       }
@@ -360,8 +392,11 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const port = Number(process.env.DIARY_PORT || 8080);
+  const bind = process.env.DIARY_BIND || "127.0.0.1";
+  if (bind !== "127.0.0.1" && bind !== "0.0.0.0")
+    throw new Error("Invalid DIARY_BIND.");
   const server = createDiaryServer(process.env);
-  server.listen(port, "127.0.0.1", () =>
-    console.log("Diary listens on 127.0.0.1:" + port),
+  server.listen(port, bind, () =>
+    console.log("Diary listens on " + bind + ":" + port),
   );
 }

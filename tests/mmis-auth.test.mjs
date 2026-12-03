@@ -16,6 +16,7 @@ let directory;
 let upstreamOptions;
 let origin;
 let settings;
+let wrongGradeOwner = false;
 
 async function listen(server, scheme) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -62,6 +63,35 @@ function provider(name) {
       );
       return;
     }
+    if (url.pathname === "/authorized/student-grades") {
+      const token = req.headers.authorization || "";
+      if (!token.startsWith("Bearer fixture-token-" + name + "-")) {
+        res.writeHead(401).end();
+        return;
+      }
+      const firstStudent = token.endsWith("student-a");
+      const studentId = wrongGradeOwner ? -99 : firstStudent ? -12 : -13;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({
+          studentId,
+          internalData: "discarded",
+          subjects: [
+            {
+              subject: "Physics",
+              marks: [
+                {
+                  value: firstStudent ? 5 : 2,
+                  date: "2026-12-03",
+                  kind: "Test",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      return;
+    }
     res.writeHead(404).end();
   });
 }
@@ -105,6 +135,7 @@ before(async () => {
         clientId: "first",
         clientSecret: "fixture-secret-first",
         csvPath: "/authorized/student.csv",
+        gradesPath: "/authorized/student-grades",
       },
       {
         id: "second",
@@ -188,6 +219,7 @@ test("strict HTTPS provider configuration and no open redirect", async () => {
   for (const invalid of [
     { origin: "http://provider.test" },
     { csvPath: "//elsewhere.test/data" },
+    { gradesPath: "//elsewhere.test/data" },
   ]) {
     const value = JSON.stringify([{ ...providers[0], ...invalid }]);
     assert.throws(() =>
@@ -199,6 +231,7 @@ test("strict HTTPS provider configuration and no open redirect", async () => {
   );
   assert.equal(response.status, 400);
   assert.equal(response.headers.get("location"), null);
+  assert.equal(await (await call("/healthz")).text(), "ok");
 });
 
 test("OAuth state is single-use, providers and student data are isolated, logout removes only its session", async () => {
@@ -212,6 +245,7 @@ test("OAuth state is single-use, providers and student data are isolated, logout
     ["first", "second"],
   );
   assert.equal((await call("/api/mmis/csv")).status, 401);
+  assert.equal((await call("/api/mmis/grades")).status, 401);
 
   const alice = await begin("first");
   const bob = await begin("first");
@@ -247,7 +281,9 @@ test("OAuth state is single-use, providers and student data are isolated, logout
   assert.notEqual(one.scope, two.scope);
   assert.notEqual(one.scope, other.scope);
   assert.equal(other.csv, false);
+  assert.equal(one.grades, true);
   assert.equal((await call("/api/mmis/csv", otherCookie)).status, 503);
+  assert.equal((await call("/api/mmis/grades", otherCookie)).status, 503);
   for (const [cookie, scope, grade] of [
     [firstCookie, one.scope, "student-a"],
     [secondCookie, two.scope, "student-b"],
@@ -258,6 +294,21 @@ test("OAuth state is single-use, providers and student data are isolated, logout
     assert.equal(response.headers.get("x-diary-account"), scope);
     assert.match(await response.text(), new RegExp(grade));
   }
+  for (const [cookie, scope, grade] of [
+    [firstCookie, one.scope, 5],
+    [secondCookie, two.scope, 2],
+  ]) {
+    const response = await call("/api/mmis/grades", cookie);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("x-diary-account"), scope);
+    const result = await response.json();
+    assert.deepEqual(Object.keys(result), ["subjects"]);
+    assert.equal(result.subjects[0].marks[0].value, grade);
+  }
+  wrongGradeOwner = true;
+  assert.equal((await call("/api/mmis/grades", firstCookie)).status, 403);
+  wrongGradeOwner = false;
   assert.equal(
     (
       await call("/auth/mmis/logout", firstCookie, {

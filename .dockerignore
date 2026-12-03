@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!package.json
+!docs/
+!docs/**
+!server/
+!server/**

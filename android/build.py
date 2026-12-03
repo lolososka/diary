@@ -55,7 +55,7 @@ def main():
         assets = temp / "assets"
         for folder in (classes, dex, resources, assets):
             folder.mkdir(parents=True)
-        for source in (WEB / "index.html", WEB / "app.js", WEB / "sync.js",
+        for source in (WEB / "index.html", WEB / "app.js", WEB / "sync.js", WEB / "grades.js",
                        WEB / "style.css", WEB / "manifest.webmanifest"):
             shutil.copyfile(source, assets / source.name)
         shutil.copytree(WEB / "assets", assets / "assets")

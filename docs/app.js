@@ -1,4 +1,5 @@
 import { getSyncUrl, fetchCsv, readCsvResponse } from "./sync.js";
+import { normalizeGrades } from "./grades.js";
 const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
@@ -9,6 +10,7 @@ const hasMmisAccount = Boolean(
 );
 const localKey = "diary.v1";
 let storageKey = localKey;
+let currentMmisSession;
 
 const $ = (s) => document.querySelector(s),
   icon = (n) =>
@@ -252,6 +254,8 @@ function renderSchedule() {
           ? "Источник · CSV"
           : "";
   html += `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>${source ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
+  if (tab === "home" && (currentMmisSession?.grades || store.mmisGrades))
+    html += `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>Оценки ММИС</span>${icon("right")}</button>`;
   $("#main").innerHTML = html;
 }
 function renderGroups() {
@@ -326,11 +330,14 @@ async function mmisSession() {
   const nextKey = session.connected
     ? "diary.mmis.v1." + session.scope
     : localKey;
-  if (nextKey !== storageKey) {
+  const gradesChanged = session.grades !== currentMmisSession?.grades;
+  const accountChanged = nextKey !== storageKey;
+  currentMmisSession = session;
+  if (accountChanged) {
     storageKey = nextKey;
     store = readStore();
-    render();
   }
+  if (gradesChanged || accountChanged) render();
   return session;
 }
 
@@ -355,9 +362,16 @@ async function mmisAccountDialog() {
         .join("");
       return;
     }
-    status.textContent = session.csv
-      ? `Вход выполнен · ${session.name}.`
-      : `Вход выполнен · ${session.name}. Выгрузка расписания и оценок ещё не подключена.`;
+    status.textContent =
+      session.csv || session.grades
+        ? `Вход выполнен · ${session.name}.`
+        : `Вход выполнен · ${session.name}. Выгрузка расписания и оценок ещё не подключена.`;
+    if (session.grades || store.mmisGrades) {
+      actions.insertAdjacentHTML(
+        "beforebegin",
+        `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>Оценки ММИС</span>${icon("right")}</button>`,
+      );
+    }
     actions.innerHTML = `<div class="actions">${session.csv ? '<button type="button" class="primary" id="mmis-account-sync">Получить данные</button>' : ""}
       <button type="button" class="secondary" id="mmis-account-logout">Выйти из Diary</button></div>`;
     const logout = $("#mmis-account-logout");
@@ -418,6 +432,109 @@ async function mmisAccountDialog() {
   } catch {
     status.textContent = "Не удалось проверить вход через MMIS.";
   }
+}
+
+function mmisGradesDialog() {
+  const session = currentMmisSession;
+  if (!session?.connected) {
+    mmisAccountDialog();
+    return;
+  }
+  const accountKey = "diary.mmis.v1." + session.scope;
+  showModal(`<h2>Оценки ММИС</h2>
+    <p class="note" role="status" id="marks-status"></p><div id="marks-list"></div>
+    <div class="actions"><button type="button" class="secondary" data-action="close">Закрыть</button>
+    ${session.grades ? '<button type="button" class="primary" id="marks-refresh">Обновить</button>' : ""}</div>`);
+  const status = $("#marks-status");
+  const list = $("#marks-list");
+  const refresh = $("#marks-refresh");
+  const display = (data) => {
+    status.textContent = data
+      ? "Обновлено · " + new Date(data.at).toLocaleString("ru-RU")
+      : "Оценки ещё не загружены.";
+    const subjects = data?.subjects.filter((item) => item.marks.length) || [];
+    if (!subjects.length) {
+      list.textContent = data ? "Нет оценок для отображения." : "";
+      return;
+    }
+    list.innerHTML = `<div class="formrow"><label for="marks-subject">Дисциплина</label>
+      <select class="input" id="marks-subject">${subjects.map((item, index) => `<option value="${index}">${esc(item.subject)}</option>`).join("")}</select>
+      </div><div id="marks-entries"></div>`;
+    const select = $("#marks-subject");
+    const entries = $("#marks-entries");
+    const displaySubject = () => {
+      const { teacher, marks } = subjects[Number(select.value)];
+      const number = new Intl.NumberFormat("ru-RU", {
+        maximumFractionDigits: 2,
+      });
+      entries.innerHTML = marks
+        .map((mark) => {
+          const label = mark.date
+            ? fmt(new Date(mark.date + "T12:00:00"), {
+                day: "numeric",
+                month: "short",
+                year: "numeric",
+              })
+            : "Без даты";
+          const detail = mark.teacher || teacher;
+          const score = mark.value === null ? "—" : number.format(mark.value);
+          const color =
+            mark.value === 2 ? "red" : mark.value === null ? "blue" : "";
+          return `<div class="lesson"><div class="subject"><strong>${esc(label)}</strong>${mark.kind ? `<span class="teacher">${esc(mark.kind)}</span>` : ""}${detail ? `<span class="teacher">${esc(detail)}</span>` : ""}</div><span class="grade grade-mm ${color}">${esc(score)}</span></div>`;
+        })
+        .join("");
+    };
+    select.onchange = displaySubject;
+    displaySubject();
+  };
+  display(store.mmisGrades);
+  if (!refresh) return;
+  refresh.onclick = async () => {
+    refresh.disabled = true;
+    status.textContent = "Получаю оценки…";
+    try {
+      const response = await fetch("/api/mmis/grades", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.status === 401) {
+        if (status.isConnected && modal.open) mmisAccountDialog();
+        return;
+      }
+      if (!response.ok)
+        throw new Error(
+          "MMIS не подтвердил выгрузку оценок для этого аккаунта.",
+        );
+      if (
+        response.headers.get("X-Diary-Account") !== session.scope ||
+        storageKey !== accountKey
+      ) {
+        if (status.isConnected && modal.open) mmisAccountDialog();
+        return;
+      }
+      const data = await response.json();
+      const marks = {
+        at: new Date().toISOString(),
+        subjects: normalizeGrades(data.subjects),
+      };
+      if (storageKey !== accountKey || !status.isConnected || !modal.open)
+        return;
+      const next = { ...store, mmisGrades: marks };
+      if (save(next)) store = next;
+      display(marks);
+      if (storageError)
+        status.textContent =
+          "Оценки загружены. Сохранение на устройстве недоступно.";
+    } catch (error) {
+      status.textContent =
+        error instanceof TypeError || error.name === "TimeoutError"
+          ? "MMIS не ответил. Проверь подключение."
+          : error.message;
+    } finally {
+      refresh.disabled = false;
+    }
+  };
+  if (!store.mmisGrades) refresh.click();
 }
 
 function syncDialog() {
@@ -956,6 +1073,14 @@ function validateBackup(text) {
     clean.lastImport = d.lastImport;
   if (typeof d.lastSync === "string" && !isNaN(Date.parse(d.lastSync)))
     clean.lastSync = d.lastSync;
+  if (
+    typeof d.mmisGrades?.at === "string" &&
+    !isNaN(Date.parse(d.mmisGrades.at))
+  )
+    clean.mmisGrades = {
+      at: d.mmisGrades.at,
+      subjects: normalizeGrades(d.mmisGrades.subjects),
+    };
   if (typeof d.syncUrl === "string" && d.syncUrl.length <= 1024) {
     try {
       clean.syncUrl = getSyncUrl(d.syncUrl);
@@ -1043,6 +1168,9 @@ document.addEventListener("click", (e) => {
       break;
     case "mmisAccount":
       if (hasMmisAccount) mmisAccountDialog();
+      break;
+    case "mmisGrades":
+      if (hasMmisAccount) mmisGradesDialog();
       break;
     case "backup":
       backupDialog();

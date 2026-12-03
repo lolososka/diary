@@ -814,3 +814,8 @@ textarea {
     font-size: 12px;
   }
 }
+.grade-mm {
+  width: auto;
+  min-width: 39px;
+  padding-inline: 8px;
+}

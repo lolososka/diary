@@ -107,7 +107,8 @@ public final class DiaryActivity extends Activity {
         switch (file) {
             case "index.html": return "text/html";
             case "app.js":
-            case "sync.js": return "text/javascript";
+            case "sync.js":
+            case "grades.js": return "text/javascript";
             case "style.css": return "text/css";
             case "manifest.webmanifest": return "application/manifest+json";
             case "assets/icons.svg":

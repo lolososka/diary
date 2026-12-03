@@ -1,0 +1,57 @@
+function text(value, limit, required = false) {
+  if (
+    typeof value !== "string" ||
+    value.length > limit ||
+    (required && !value.trim())
+  )
+    throw new Error("Неверный формат оценок MMIS.");
+  return value.trim();
+}
+
+export function normalizeGrades(subjects) {
+  if (!Array.isArray(subjects) || subjects.length > 200)
+    throw new Error("Неверный список дисциплин MMIS.");
+  let total = 0;
+  return subjects.map((item) => {
+    if (!item || !Array.isArray(item.marks))
+      throw new Error("Неверный список оценок MMIS.");
+    total += item.marks.length;
+    if (total > 2000)
+      throw new Error("Слишком много оценок в одном ответе MMIS.");
+    const subject = text(item.subject, 160, true);
+    const teacher = text(item.teacher ?? "", 160);
+    const marks = item.marks.map((mark) => {
+      if (!mark || typeof mark !== "object")
+        throw new Error("Неверная запись об оценке.");
+      const { value, date } = mark;
+      if (
+        value !== null &&
+        (typeof value !== "number" ||
+          !Number.isFinite(value) ||
+          value < 2 ||
+          value > 5)
+      )
+        throw new Error("Неверная оценка MMIS.");
+      if (date != null) {
+        const time =
+          typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)
+            ? new Date(date + "T12:00:00Z")
+            : null;
+        if (
+          !time ||
+          !Number.isFinite(+time) ||
+          time.toISOString().slice(0, 10) !== date
+        )
+          throw new Error("Неверная дата оценки.");
+      }
+      return {
+        value,
+        date: date ?? null,
+        kind: text(mark.kind ?? "", 80),
+        teacher: text(mark.teacher ?? "", 160),
+      };
+    });
+    marks.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    return { subject, teacher, marks };
+  });
+}

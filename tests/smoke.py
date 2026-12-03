@@ -200,7 +200,7 @@ class Smoke(unittest.TestCase):
 
         def session(route):
             if account["scope"]:
-                route.fulfill(json={"connected": True, "scope": account["scope"], "name": "Учебное заведение", "csv": True})
+                route.fulfill(json={"connected": True, "scope": account["scope"], "name": "Учебное заведение", "csv": True, "grades": True})
             else:
                 route.fulfill(json={"connected": False, "providers": [{"id": "test", "name": "Учебное заведение"}]})
 
@@ -216,12 +216,21 @@ class Smoke(unittest.TestCase):
             content_type="text/csv; charset=utf-8",
             body=CSV,
         ))
+        page.route(self.origin + "/api/mmis/grades", lambda route: route.fulfill(
+            headers={"X-Diary-Account": "a" * 64},
+            json={"subjects": [{"subject": "Физика", "marks": [{"value": 2, "date": "2026-12-03", "kind": "Практика"}]}]},
+        ))
         page.goto(self.origin + "/docs/")
         page.get_by_role("button", name="Настройки", exact=True).click()
         page.get_by_role("button", name="Аккаунт MMIS").click()
         page.get_by_role("button", name="Получить данные").click()
         page.get_by_role("button", name="Синхронизировать", exact=True).click()
         expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
+        page.get_by_role("button", name="Главная", exact=True).click()
+        page.get_by_role("button", name="Оценки ММИС").click()
+        expect(page.get_by_label("Дисциплина")).to_have_value("0")
+        expect(page.get_by_role("dialog").locator(".grade.red")).to_have_text("2")
+        page.get_by_role("button", name="Закрыть", exact=True).click()
         page.get_by_role("button", name="Настройки", exact=True).click()
         page.get_by_role("button", name="Аккаунт MMIS").click()
         page.get_by_role("button", name="Выйти из Diary").click()
@@ -238,6 +247,10 @@ class Smoke(unittest.TestCase):
         account["scope"] = "a" * 64
         page.reload()
         expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
+        page.unroute(self.origin + "/api/mmis/grades")
+        page.route(self.origin + "/api/mmis/grades", lambda route: route.abort())
+        page.get_by_role("button", name="Оценки ММИС").click()
+        expect(page.get_by_role("dialog").locator(".grade.red")).to_have_text("2")
 
 
 if __name__ == "__main__":
