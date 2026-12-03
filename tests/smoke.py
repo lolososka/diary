@@ -169,6 +169,26 @@ class Smoke(unittest.TestCase):
         self.settings()
         expect(page.get_by_text("Последняя синхронизация")).to_be_visible()
 
+    def test_college_directory_and_mmis_link(self):
+        page = self.page
+        page.get_by_role("button", name="Группы", exact=True).click()
+        expect(page.get_by_role("heading", name="Группы Егорьевского АТК")).to_be_visible()
+        expect(page.locator(".college-group")).to_have_count(10)
+        page.get_by_role("button", name="Показать ещё").click()
+        expect(page.locator(".college-group")).to_have_count(20)
+        page.get_by_role("searchbox", name="Поиск группы").fill("Б2-24")
+        expect(page.locator(".college-group")).to_have_count(1)
+        page.locator(".college-group").click()
+        expect(page.get_by_role("button", name="Б2-24")).to_be_visible()
+        expect(page.get_by_text("Расписание не добавлено")).to_be_visible()
+        page.reload()
+        expect(page.get_by_role("button", name="Б2-24")).to_be_visible()
+        self.settings()
+        page.get_by_role("button", name="Открыть приложение ММИС").click()
+        expect(page.get_by_role("link", name="Android · Google Play")).to_have_attribute(
+            "href", "https://play.google.com/store/apps/details?id=mmis.mobile"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

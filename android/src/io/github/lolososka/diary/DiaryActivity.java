@@ -99,7 +99,7 @@ public final class DiaryActivity extends Activity {
                 return true;
             }
         });
-        web.addJavascriptInterface(new BackupBridge(), "DiaryAndroid");
+        web.addJavascriptInterface(new DiaryBridge(), "DiaryAndroid");
         web.loadUrl(START);
     }
 
@@ -107,6 +107,7 @@ public final class DiaryActivity extends Activity {
         switch (file) {
             case "index.html": return "text/html";
             case "app.js":
+            case "college-groups.js":
             case "sync.js": return "text/javascript";
             case "style.css": return "text/css";
             case "manifest.webmanifest": return "application/manifest+json";
@@ -124,7 +125,21 @@ public final class DiaryActivity extends Activity {
         return url != null && START.equals(url.split("#", 2)[0]);
     }
 
-    public final class BackupBridge {
+    public final class DiaryBridge {
+        @JavascriptInterface public boolean openMmis() {
+            Intent launch = getPackageManager().getLaunchIntentForPackage("mmis.mobile");
+            if (launch == null) return false;
+            runOnUiThread(() -> {
+                if (isFinishing() || !isStartPage(web.getUrl())) return;
+                try {
+                    startActivity(launch);
+                } catch (ActivityNotFoundException error) {
+                    toast("Не удалось открыть приложение ММИС");
+                }
+            });
+            return true;
+        }
+
         @JavascriptInterface public void saveBackup(String json) {
             if (json == null || json.length() > 5_000_000) {
                 runOnUiThread(() -> toast("Копия слишком большая"));

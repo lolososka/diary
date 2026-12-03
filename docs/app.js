@@ -1,4 +1,11 @@
 import { getSyncUrl, fetchCsv } from "./sync.js";
+import { collegeGroups } from "./college-groups.js";
+
+const MMIS_ANDROID =
+  "https://play.google.com/store/apps/details?id=mmis.mobile";
+const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
+const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
+const VERSION = "1.0.1";
 
 const $ = (s) => document.querySelector(s),
   icon = (n) =>
@@ -241,22 +248,57 @@ function renderSchedule() {
   $("#main").innerHTML = html;
 }
 function renderGroups() {
-  const html = store.groups
-    .map(
-      (g) =>
-        `<button class="group-row" data-group="${esc(g.id)}">${icon("users")}<span>${esc(g.name)}${g.demo ? ' <small class="muted">· пример</small>' : ""}</span>${g.id === store.group ? icon("check") : icon("right")}</button>`,
-    )
-    .join("");
-  $("#main").innerHTML =
-    `<input class="input" id="search" placeholder="Поиск группы" aria-label="Поиск группы"><div id="glist" style="margin-top:14px">${html}</div><button class="secondary" style="width:100%;margin-top:10px" data-action="addGroup">＋ Добавить свою группу</button><p class="note">Группы из импортированных файлов и личные группы.</p>`;
-  $("#search").oninput = (e) => {
-    const s = e.target.value.toLowerCase();
-    document
-      .querySelectorAll(".group-row")
-      .forEach((b) =>
-        b.classList.toggle("hidden", !b.textContent.toLowerCase().includes(s)),
-      );
+  $("#main").innerHTML = `
+    <input class="input" id="search" type="search" placeholder="Поиск группы" aria-label="Поиск группы">
+    <h2 class="section">Мои группы</h2><div id="glist"></div>
+    <button class="secondary add-lesson" data-action="addGroup">${icon("plus")} Добавить свою группу</button>
+    <h2 class="section">Группы Егорьевского АТК</h2>
+    <p class="note">Учебный год ${collegeGroups.schoolYear}. Источник · ММИС</p>
+    <div id="college-list"></div>
+    <button type="button" class="secondary add-lesson" id="more-groups">Показать ещё</button>`;
+  const search = $("#search");
+  const more = $("#more-groups");
+  const saved = new Set(
+    store.groups.filter((g) => !g.demo).map((g) => g.name.toLowerCase()),
+  );
+  let visible = 10;
+
+  const updateLists = () => {
+    const query = search.value.trim().toLowerCase();
+    const own = store.groups.filter((g) =>
+      g.name.toLowerCase().includes(query),
+    );
+    $("#glist").innerHTML = own
+      .map(
+        (g) =>
+          `<button class="group-row" data-group="${esc(g.id)}">${icon("users")}<span>${esc(g.name)}${g.demo ? ' <small class="muted">· пример</small>' : ""}</span>${g.id === store.group ? icon("check") : icon("right")}</button>`,
+      )
+      .join("");
+    const matches = [];
+    collegeGroups.entries.forEach(([name, specialty, course], index) => {
+      if (
+        !saved.has(name.toLowerCase()) &&
+        `${name} ${specialty} ${course}`.toLowerCase().includes(query)
+      ) {
+        matches.push(
+          `<button class="group-row college-group" data-college-group="${index}">${icon("users")}<span><strong>${esc(name)}</strong><small class="muted">${esc([specialty, course].filter(Boolean).join(" · "))}</small></span>${icon("plus")}</button>`,
+        );
+      }
+    });
+    $("#college-list").innerHTML =
+      matches.slice(0, visible).join("") ||
+      '<p class="note">Подходящих групп нет.</p>';
+    more.hidden = matches.length <= visible;
   };
+  search.oninput = () => {
+    visible = 10;
+    updateLists();
+  };
+  more.onclick = () => {
+    visible += 10;
+    updateLists();
+  };
+  updateLists();
 }
 function renderSettings() {
   const toggle = (id, ic, label) =>
@@ -274,6 +316,7 @@ function renderSettings() {
     ${toggle("windows", "coffee", "Показывать окна")}
     ${action("users", "Моя группа", "groups", esc(group().name))}
     <h2 class="section">Данные MMIS</h2>
+    ${action("book", "Открыть приложение ММИС", "openMmis")}
     ${action("sync", "Синхронизация по HTTPS", "sync", store.syncUrl ? "" : "Источник не настроен")}
     ${action("calendar", "Импорт CSV", "importData")}
     ${store.lastSync ? `<p class="note">Последняя синхронизация · ${esc(new Date(store.lastSync).toLocaleString("ru-RU"))}</p>` : ""}
@@ -281,10 +324,20 @@ function renderSettings() {
     ${link("http://82.194.246.66/Account/Login.aspx", "MMIS · Электронный журнал (HTTP)")}
     ${link("https://eatkga.ru/", "Сайт колледжа")}
     ${link("https://eatkga.ru/internet-rasshirenie/", "Образовательная среда")}
-    ${link("https://play.google.com/store/apps/details?id=mmis.mobile", "MMIS — Расписание")}
     <h2 class="section">Данные на устройстве</h2>
     ${action("calendar", "Резервная копия", "backup")}
-    <div class="setting">${icon("info")}<span>Diary</span><small class="muted">1.0.0</small></div>`;
+    <div class="setting">${icon("info")}<span>Diary</span><small class="muted">${VERSION}</small></div>`;
+}
+
+function openMmis() {
+  if (globalThis.DiaryAndroid?.openMmis?.()) return;
+  const target = globalThis.DiaryAndroid ? "" : 'target="_blank"';
+  showModal(`<h2>ММИС — Расписание</h2>
+    <p class="note">Открой официальное приложение ММИС на телефоне. Выбери своё учебное заведение и войди, чтобы увидеть личные оценки.</p>
+    <a class="setting setting-action" href="${MMIS_ANDROID}" ${target} rel="noopener noreferrer"><span>Android · Google Play</span>${icon("external")}</a>
+    <a class="setting setting-action" href="${MMIS_RUSTORE}" ${target} rel="noopener noreferrer"><span>Android · RuStore</span>${icon("external")}</a>
+    ${globalThis.DiaryAndroid ? "" : `<a class="setting setting-action" href="${MMIS_IOS}" ${target} rel="noopener noreferrer"><span>iPhone · App Store</span>${icon("external")}</a>`}
+    <div class="actions"><button type="button" class="secondary" data-action="close">Закрыть</button></div>`);
 }
 
 function syncDialog() {
@@ -407,16 +460,24 @@ function addGroup() {
       return;
     }
     let id = "g" + cryptoId();
-    const next = {
-      ...store,
-      group: id,
-      groups: [...store.groups, { id, name, demo: false }],
-    };
-    if (!save(next)) return;
-    store = next;
-    modal.close();
-    navigate("home");
+    selectNewGroup(id, name);
   };
+}
+
+function selectNewGroup(id, name) {
+  if (store.groups.length >= 500) {
+    notify("Можно сохранить до 500 групп.");
+    return;
+  }
+  const next = {
+    ...store,
+    group: id,
+    groups: [...store.groups, { id, name, demo: false }],
+  };
+  if (!save(next)) return;
+  store = next;
+  if (modal.open) modal.close();
+  navigate("home");
 }
 
 function parseCSV(input) {
@@ -849,6 +910,11 @@ document.addEventListener("click", (e) => {
     }
     return;
   }
+  if (d.collegeGroup !== undefined) {
+    const entry = collegeGroups.entries[Number(d.collegeGroup)];
+    if (entry) selectNewGroup("g" + cryptoId(), entry[0]);
+    return;
+  }
   if (d.toggle) {
     const next = { ...store, [d.toggle]: !store[d.toggle] };
     if (save(next)) {
@@ -895,6 +961,9 @@ document.addEventListener("click", (e) => {
       break;
     case "sync":
       syncDialog();
+      break;
+    case "openMmis":
+      openMmis();
       break;
     case "backup":
       backupDialog();
