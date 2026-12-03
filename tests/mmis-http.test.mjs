@@ -28,7 +28,7 @@ before(async () => {
       assert.equal(new URL(address).searchParams.get("studentID"), "null");
       assert.equal(options.headers.Authorization, "Bearer fixture-token");
       return json({ state: 1, data: { zachBook: [
-        { dis: "Физика", teacherName: "Иванова", markNumber: 5, mark: "5", controlForm: "Экзамен" },
+        { dis: "Физика", teacherName: "Иванова", markNumber: 5, mark: "5", date: "03.12.2026", controlForm: "Экзамен" },
         { dis: "История", teacherName: "Петров", markNumber: 7, mark: "Зачтено", controlForm: "Зачёт" },
       ] } });
     }
@@ -69,6 +69,7 @@ test("student login returns only normalized own gradebook", async () => {
   assert.doesNotMatch(output, /fixture-token/);
   const rows = JSON.parse(output).subjects;
   assert.equal(rows[0].marks[0].value, 5);
+  assert.equal(rows[0].marks[0].date, "2026-12-03");
   assert.equal(rows[1].marks[0].label, "Зачтено");
 });
 

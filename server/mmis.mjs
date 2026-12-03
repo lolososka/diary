@@ -222,11 +222,17 @@ function mmisGradebook(result) {
     if (!Number.isInteger(number) || number === 0) continue;
     const key = row.dis.trim();
     if (!key) continue;
+    let date = null;
+    if (typeof row.date === "string" && row.date.trim()) {
+      const match = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(row.date.trim());
+      if (!match) throw new Error("Invalid MMIS grade date.");
+      date = `${match[3]}-${match[2]}-${match[1]}`;
+    }
     if (!subjects.has(key)) subjects.set(key, { subject: key, teacher: row.teacherName || "", marks: [] });
     subjects.get(key).marks.push({
       value: number >= 2 && number <= 5 ? number : null,
       label: number >= 2 && number <= 5 ? "" : String(row.mark || "Зачёт"),
-      date: null,
+      date,
       kind: row.controlForm || "",
     });
   }
