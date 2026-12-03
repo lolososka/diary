@@ -4,7 +4,7 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
-const VERSION = "1.1.1";
+const VERSION = "1.1.2";
 const hasMmisAccount = Boolean(
   globalThis.DiaryAndroid || document.querySelector('meta[name="diary-mmis-account"]'),
 );
@@ -257,6 +257,8 @@ function renderSchedule() {
   html += `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>${source ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
   if (tab === "home" && (currentMmisSession?.grades || store.mmisGrades))
     html += `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>Оценки ММИС</span>${icon("right")}</button>`;
+  if (tab === "home" && store.importedGrades)
+    html += `<button class="setting setting-action" data-action="importedGrades">${icon("book")}<span>Импортированные оценки</span>${icon("right")}</button>`;
   $("#main").innerHTML = html;
 }
 function renderGroups() {
@@ -300,6 +302,7 @@ function renderSettings() {
     ${action("book", "Открыть приложение ММИС", "openMmis")}
     ${action("sync", "Синхронизация по HTTPS", "sync", store.syncUrl ? "" : "Источник не настроен")}
     ${action("calendar", "Импорт CSV", "importData")}
+    ${action("book", "Импорт оценок", "importGrades")}
     ${store.lastSync ? `<p class="note">Последняя синхронизация · ${esc(new Date(store.lastSync).toLocaleString("ru-RU"))}</p>` : ""}
     <h2 class="section">Интернет-источники</h2>
     ${link("https://mmis.ru/programs/mmis", "ММИС Университет")}
@@ -487,22 +490,22 @@ async function mmisAccountDialog() {
   }
 }
 
-function mmisGradesDialog() {
+function mmisGradesDialog(imported = false) {
   const session = currentMmisSession;
-  if (!session?.connected) {
+  if (!imported && !session?.connected) {
     mmisAccountDialog();
     return;
   }
-  showModal(`<h2>Оценки ММИС</h2>
+  showModal(`<h2>${imported ? "Импортированные оценки" : "Оценки ММИС"}</h2>
     <p class="note" role="status" id="marks-status"></p><div id="marks-list"></div>
     <div class="actions"><button type="button" class="secondary" data-action="close">Закрыть</button>
-    ${session.grades ? '<button type="button" class="primary" id="marks-refresh">Обновить</button>' : ""}</div>`);
+    ${!imported && session.grades ? '<button type="button" class="primary" id="marks-refresh">Обновить</button>' : ""}</div>`);
   const status = $("#marks-status");
   const list = $("#marks-list");
   const refresh = $("#marks-refresh");
   const display = (data) => {
     status.textContent = data
-      ? "Обновлено · " + new Date(data.at).toLocaleString("ru-RU")
+      ? (imported ? "Импортировано · " : "Обновлено · ") + new Date(data.at).toLocaleString("ru-RU")
       : "Оценки ещё не загружены.";
     const subjects = data?.subjects.filter((item) => item.marks.length) || [];
     if (!subjects.length) {
@@ -539,7 +542,7 @@ function mmisGradesDialog() {
     select.onchange = displaySubject;
     displaySubject();
   };
-  display(store.mmisGrades);
+  display(imported ? store.importedGrades : store.mmisGrades);
   if (!refresh) return;
   refresh.onclick = async () => {
     refresh.disabled = true;
@@ -929,6 +932,86 @@ function importDialog() {
   };
 }
 
+function prepareGradeImport(text, isJson) {
+  if (isJson) {
+    let data;
+    try {
+      data = JSON.parse(text.replace(/^\uFEFF/, ""));
+    } catch {
+      throw new Error("Не удалось прочитать JSON с оценками.");
+    }
+    return normalizeGrades(data?.subjects);
+  }
+  const [header, ...rows] = parseCSV(text);
+  const fields = header.map((cell) => cell.trim().toLowerCase());
+  const subjectColumn = fields.indexOf("предмет");
+  const scoreColumn = fields.indexOf("оценка");
+  const dateColumn = fields.indexOf("дата");
+  const teacherColumn = fields.indexOf("преподаватель");
+  const kindColumn = fields.indexOf("вид");
+  if (subjectColumn === -1 || scoreColumn === -1)
+    throw new Error("В CSV нужны столбцы «Предмет» и «Оценка».");
+  if (rows.length > 2000) throw new Error("Допустимо до 2000 оценок.");
+  const subjects = new Map();
+  for (const [index, row] of rows.entries()) {
+    const subject = row[subjectColumn]?.trim() || "";
+    const score = row[scoreColumn]?.trim();
+    const blank = score === "" || /^[-—–]$/.test(score);
+    if (!blank && !/^[2-5](?:[.,]\d+)?$/.test(score))
+      throw new Error(`Проверь оценку в строке ${index + 2}.`);
+    if (!subjects.has(subject)) subjects.set(subject, { subject, marks: [] });
+    const date = row[dateColumn]?.trim();
+    subjects.get(subject).marks.push({
+      value: blank ? null : Number(score.replace(",", ".")),
+      date: date?.replace(/^(\d{2})\.(\d{2})\.(\d{4})$/, "$3-$2-$1") || null,
+      teacher: row[teacherColumn]?.trim() || "",
+      kind: row[kindColumn]?.trim() || "",
+    });
+  }
+  return normalizeGrades([...subjects.values()]);
+}
+
+function importGradesDialog() {
+  const accountKey = storageKey;
+  showModal(`<h2>Импорт оценок</h2>
+    <p class="note">Выбери ведомость CSV или JSON. В CSV нужны столбцы «Предмет» и «Оценка». Можно добавить «Дата», «Преподаватель» и «Вид».</p>
+    <form id="grades-import-form"><div class="formrow"><label for="grades-import-file">Файл оценок</label><input id="grades-import-file" class="input" type="file" accept=".csv,.json,text/csv,application/json" required></div>
+    <p class="note" role="status" id="grades-import-status"></p>
+    <div class="actions"><button type="button" class="secondary" data-action="close">Отмена</button><button type="submit" class="primary">Проверить</button></div></form>`);
+  const form = $("#grades-import-form");
+  const input = $("#grades-import-file");
+  const status = $("#grades-import-status");
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const file = input.files[0];
+    if (!file) return;
+    try {
+      if (file.size > 2_000_000) throw new Error("Файл больше 2 МБ.");
+      const subjects = prepareGradeImport(await file.text(), /\.json$/i.test(file.name));
+      const count = subjects.reduce((total, item) => total + item.marks.length, 0);
+      if (!count) throw new Error("В файле нет оценок.");
+      if (!form.isConnected || storageKey !== accountKey) return;
+      showModal(`<h2>Проверка оценок</h2>
+        <p>Дисциплин · ${subjects.length} &nbsp; Оценок и прочерков · ${count}</p>
+        ${store.importedGrades ? '<p class="note">Этот файл заменит предыдущую импортированную ведомость.</p>' : ""}
+        <div class="actions"><button class="secondary" data-action="close">Отмена</button><button class="primary" id="save-imported-grades">Сохранить оценки</button></div>`);
+      $("#save-imported-grades").onclick = () => {
+        if (storageKey !== accountKey) return;
+        const next = {
+          ...store,
+          importedGrades: { at: new Date().toISOString(), subjects },
+        };
+        if (!save(next)) return;
+        store = next;
+        render();
+        mmisGradesDialog(true);
+      };
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
+}
+
 function previewImport(data, options = {}) {
   const names = new Map(
     data.days.map((d) => [d.groupName.toLowerCase(), d.groupName]),
@@ -1103,14 +1186,15 @@ function validateBackup(text) {
     clean.lastImport = d.lastImport;
   if (typeof d.lastSync === "string" && !isNaN(Date.parse(d.lastSync)))
     clean.lastSync = d.lastSync;
-  if (
-    typeof d.mmisGrades?.at === "string" &&
-    !isNaN(Date.parse(d.mmisGrades.at))
-  )
-    clean.mmisGrades = {
-      at: d.mmisGrades.at,
-      subjects: normalizeGrades(d.mmisGrades.subjects),
-    };
+  for (const field of ["mmisGrades", "importedGrades"]) {
+    const snapshot = d[field];
+    if (typeof snapshot?.at === "string" && !isNaN(Date.parse(snapshot.at))) {
+      clean[field] = {
+        at: snapshot.at,
+        subjects: normalizeGrades(snapshot.subjects),
+      };
+    }
+  }
   if (typeof d.syncUrl === "string" && d.syncUrl.length <= 1024) {
     try {
       clean.syncUrl = getSyncUrl(d.syncUrl);
@@ -1190,6 +1274,9 @@ document.addEventListener("click", (e) => {
     case "importData":
       importDialog();
       break;
+    case "importGrades":
+      importGradesDialog();
+      break;
     case "sync":
       syncDialog();
       break;
@@ -1201,6 +1288,9 @@ document.addEventListener("click", (e) => {
       break;
     case "mmisGrades":
       if (hasMmisAccount) mmisGradesDialog();
+      break;
+    case "importedGrades":
+      mmisGradesDialog(true);
       break;
     case "backup":
       backupDialog();
