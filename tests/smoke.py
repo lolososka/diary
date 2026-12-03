@@ -271,6 +271,45 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
         page.get_by_role("button", name="Оценки ММИС").click()
         expect(page.get_by_role("dialog").locator(".grade.red")).to_have_text("2")
+    def test_android_schedule_counts_and_links_only_unambiguous_marks(self):
+        context = self.browser.new_context(service_workers="block")
+        self.addCleanup(context.close)
+        context.add_init_script("window.DiaryAndroid = { signInMmis() {} };")
+        page = context.new_page()
+        page.clock.install(time="2026-12-03T11:00:00Z")
+        scope = "e" * 64
+        account_headers = {"X-Diary-Account": scope}
+        page.route("**/api/mmis/session", lambda route: route.fulfill(json={
+            "connected": True, "scope": scope, "name": "ЕАТК", "schedule": True, "grades": False,
+        }))
+        page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers=account_headers, json={
+            "group": "Группа ЕАТК", "lessons": [
+                {"date": "2026-12-03", "number": 1, "name": "Пр. Физика"},
+                {"date": "2026-12-03", "number": 1, "name": "Пр. Физика"},
+                {"date": "2026-12-03", "number": 2, "name": "История"},
+                {"date": "2026-12-03", "number": 3, "name": "История"},
+                {"date": "2026-12-05", "number": 2, "name": "Химия"},
+            ],
+        }))
+        page.route("**/api/mmis/journal", lambda route: route.fulfill(headers=account_headers, json={
+            "complete": True, "marks": [
+                {"date": "2026-12-03", "subject": "Физика", "teacher": "", "kind": "", "label": "5"},
+                {"date": "2026-12-03", "subject": "История", "teacher": "", "kind": "", "label": "4"},
+            ],
+        }))
+        page.goto(self.origin + "/docs/")
+        expect(page.get_by_role("button", name="Группа ЕАТК")).to_be_visible()
+        expect(page.get_by_role("button", name="Вся неделя")).to_be_visible()
+        expect(page.locator(".lesson").filter(has_text="Физика").locator(".grade")).to_have_text("5")
+        expect(page.locator(".lesson").filter(has_text="История").locator(".grade")).to_have_text(["—", "—"])
+        page.get_by_role("button", name="Журнал занятий").click()
+        expect(page.get_by_role("dialog").locator(".grade")).to_have_text(["5", "4"])
+        page.get_by_role("button", name="Закрыть", exact=True).click()
+        page.get_by_role("button", name="Вся неделя").click()
+        expect(page.locator('[data-date="2026-12-04"].off .pair-count')).to_have_text("0")
+        expect(page.locator('[data-date="2026-12-05"].short .pair-count')).to_have_text("1")
+        expect(page.locator('[data-date="2026-12-03"] .pair-count')).to_have_text("3")
+
     def test_import_grades_without_an_mmis_account(self):
         context = self.browser.new_context(service_workers="block")
         self.addCleanup(context.close)

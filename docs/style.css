@@ -517,6 +517,12 @@ dialog::backdrop {
     transform: translateY(0);
   }
 }
+
+.day .pair-count {
+  font-size: 0.7rem;
+  line-height: 1;
+  opacity: 0.85;
+}
 .no-motion * {
   animation: none !important;
   transition: none !important;

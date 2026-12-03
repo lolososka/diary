@@ -4,8 +4,9 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
-const VERSION = "1.1.3";
+const VERSION = "1.1.4";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
+const mmisGroupId = "mmis-eatk";
 const hasMmisAccount = Boolean(
   globalThis.DiaryAndroid || document.querySelector('meta[name="diary-mmis-account"]'),
 );
@@ -13,6 +14,8 @@ const localKey = "diary.v1";
 let storageKey = localKey;
 let currentMmisSession;
 let pendingMmisGrades;
+let pendingMmisSchedule;
+let pendingMmisJournal;
 
 const $ = (s) => document.querySelector(s),
   icon = (n) =>
@@ -120,6 +123,11 @@ function notify(s) {
 function dayLessons(d) {
   const k = group().id + "@" + daykey(d);
   if (Object.hasOwn(store.days, k)) return store.days[k];
+  if (group().id === mmisGroupId && store.mmisSchedule) {
+    const { days, from, to } = store.mmisSchedule;
+    const day = daykey(d);
+    if (day >= from && day <= to) return days[day] || [];
+  }
   if (!group().demo) return null;
   const counts = [0, 5, 2, 1, 5, 5, 0];
   return demo
@@ -142,10 +150,11 @@ function visibleLessons(list) {
 }
 function dayState(d) {
   const list = dayLessons(d);
-  if (list === null) return { cls: "", label: "расписание неизвестно" };
+  if (list === null) return { cls: "", label: "расписание неизвестно", count: null };
   const n = list.filter((l) => !l.free).length;
   return {
     cls: n === 0 ? "off" : n <= 2 ? "short" : "",
+    count: n,
     label:
       n === 0
         ? "нет пар"
@@ -215,13 +224,14 @@ function render() {
 function renderSchedule() {
   const monday = add(date, -((date.getDay() + 6) % 7)),
     ls = lessons();
+  const journal = group().id === mmisGroupId ? journalForDay(daykey(date), ls) : new Map();
   const heading =
     daykey(date) === daykey(today())
       ? "Сегодня"
       : cap(fmt(date, { weekday: "long" }));
   let html = `<section class="week-panel glass" aria-label="${tab === "home" ? "Сводка на сегодня" : "Календарь"}"><div class="bar"><button class="groupbtn" data-action="groups">${icon("users")}<span>${esc(group().name)}</span>${icon("down")}</button>${tab === "home" ? '<button class="secondary compact" data-action="schedule">Вся неделя</button>' : `<div class="weeknav"><button data-action="prev" aria-label="Предыдущая неделя">${icon("left")}</button><button data-action="today">Сегодня</button><button data-action="next" aria-label="Следующая неделя">${icon("right")}</button></div>`}</div>`;
   if (tab === "home")
-    html += `<div class="date-summary"><strong>${esc(fmt(date, { day: "numeric", month: "long" }))}</strong><span>${esc(cap(fmt(date, { weekday: "long" })))}</span></div>`;
+    html += `<div class="date-summary"><strong>${esc(fmt(date, { day: "numeric", month: "long" }))}</strong><span>${esc(cap(fmt(date, { weekday: "long" })))}${group().id === mmisGroupId && dayState(date).count !== null ? " · " + dayState(date).label : ""}</span></div>`;
   else {
     const end = add(monday, 6);
     const range = `${fmt(monday, { day: "numeric", month: "long" })} – ${fmt(end, { day: "numeric", month: "long", year: "numeric" })}`;
@@ -230,7 +240,7 @@ function renderSchedule() {
       let d = add(monday, i),
         status = dayState(d);
       const selected = daykey(d) === daykey(date);
-      html += `<button class="day ${status.cls} ${selected ? "active" : ""} ${daykey(d) === daykey(today()) ? "today" : ""}" data-date="${daykey(d)}" aria-pressed="${selected}" aria-label="${esc(fmt(d, { weekday: "long", day: "numeric", month: "long" }))}, ${status.label}"><small>${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][i]}</small>${d.getDate()}${status.cls ? '<span class="daydot" aria-hidden="true"></span>' : ""}</button>`;
+      html += `<button class="day ${status.cls} ${selected ? "active" : ""} ${daykey(d) === daykey(today()) ? "today" : ""}" data-date="${daykey(d)}" aria-pressed="${selected}" aria-label="${esc(fmt(d, { weekday: "long", day: "numeric", month: "long" }))}, ${status.label}"><small>${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][i]}</small>${d.getDate()}<small class="pair-count" aria-hidden="true">${status.count ?? "·"}</small></button>`;
     }
     html +=
       '</div><div class="weeklegend"><span><i></i>Нет пар</span><span><i></i>1–2 пары</span></div>';
@@ -243,12 +253,16 @@ function renderSchedule() {
         : `<div class="empty">${icon("coffee")}<p>Нет пар</p></div>`;
   visibleLessons(ls).forEach(({ lesson: l, index }, i) => {
     if (l.free && !store.windows) return;
-    const grade = l.grade || "—";
+    const journalMarks = journal.get(l.number) || [];
+    const supplied = journalMarks.map((mark) => mark.label).join(" · ");
+    const grade = l.grade && l.grade !== "—" ? l.grade : supplied || "—";
     const tag = index === undefined ? "div" : "button";
-    html += `<${tag} class="lesson ${l.free ? "free" : ""}" style="--i:${i}" ${index === undefined ? "" : `data-lesson="${index}"`}><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : `${l.teacher ? `<span class="teacher">${esc(l.teacher)}</span>` : ""}${l.room ? `<span class="room">${icon("door")}Кабинет ${esc(l.room)}</span>` : ""}`}</span>${l.free ? icon("coffee") : `<span class="grade ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${grade === "—" ? "Оценка отсутствует" : "Оценка " + grade}">${esc(grade)}</span>`}</${tag}>`;
+    html += `<${tag} class="lesson ${l.free ? "free" : ""}" style="--i:${i}" ${index === undefined ? "" : `data-lesson="${index}"`}><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : `${l.start && l.end ? `<span class="teacher">${esc(l.start)}–${esc(l.end)}${l.replacement ? " · Замена" : ""}</span>` : ""}${l.teacher ? `<span class="teacher">${esc(l.teacher)}</span>` : ""}${l.room ? `<span class="room">${icon("door")}Кабинет ${esc(l.room)}</span>` : ""}`}</span>${l.free ? icon("coffee") : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
   });
   const source =
-    group().demo && !Object.hasOwn(store.days, key())
+    group().id === mmisGroupId && dayLessons(date) !== null && !Object.hasOwn(store.days, key())
+      ? "Источник · Расписание ММИС"
+      : group().demo && !Object.hasOwn(store.days, key())
       ? "Демо-данные"
       : store.syncedDays[key()]
         ? "Источник · MMIS"
@@ -257,7 +271,9 @@ function renderSchedule() {
           : "";
   html += `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>${source ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
   if (tab === "home" && (currentMmisSession?.grades || store.mmisGrades))
-    html += `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>Оценки ММИС</span>${icon("right")}</button>`;
+    html += `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>${directMmis ? "Зачётная книжка" : "Оценки ММИС"}</span>${icon("right")}</button>`;
+  if (tab === "home" && (currentMmisSession?.schedule || store.mmisJournal))
+    html += `<button class="setting setting-action" data-action="mmisJournal">${icon("book")}<span>Журнал занятий</span>${icon("right")}</button>`;
   if (tab === "home" && store.importedGrades)
     html += `<button class="setting setting-action" data-action="importedGrades">${icon("book")}<span>Импортированные оценки</span>${icon("right")}</button>`;
   $("#main").innerHTML = html;
@@ -343,6 +359,10 @@ function activateMmisSession(session) {
   if (accountChanged || (gradesChanged && !session.grades)) {
     pendingMmisGrades?.controller.abort();
     pendingMmisGrades = undefined;
+    pendingMmisSchedule?.controller.abort();
+    pendingMmisSchedule = undefined;
+    pendingMmisJournal?.controller.abort();
+    pendingMmisJournal = undefined;
   }
   currentMmisSession = session;
   if (accountChanged) {
@@ -350,9 +370,219 @@ function activateMmisSession(session) {
     store = readStore();
   }
   if (gradesChanged || accountChanged) render();
-  if (session.grades && (gradesChanged || accountChanged))
-    refreshMmisGrades(session).catch(() => {});
+  if (gradesChanged || accountChanged) refreshMmisData(session);
   return session;
+}
+
+function refreshMmisData(session) {
+  if (session.grades) refreshMmisGrades(session).catch(() => {});
+  if (session.schedule) refreshMmisSchedule(session).catch(() => {});
+  if (session.schedule && Date.now() - (Date.parse(store.mmisJournal?.at) || 0) > 15 * 60_000)
+    refreshMmisJournal(session).catch(() => {});
+}
+
+function subjectKey(value) {
+  return value.toLowerCase().replaceAll("ё", "е")
+    .replace(/^(лек(?:ция)?|пр(?:актика)?|лаб(?:ораторная)?|сем(?:инар)?)\.?\s+/u, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function journalForDay(date, lessons) {
+  const result = new Map();
+  for (const mark of store.mmisJournal?.marks || []) {
+    if (mark.date !== date) continue;
+    const subject = subjectKey(mark.subject);
+    if (!subject) continue;
+    let candidates = lessons.filter((lesson) => !lesson.free && subjectKey(lesson.name) === subject);
+    if (candidates.length > 1 && mark.teacher) {
+      const surname = subjectKey(mark.teacher).split(" ")[0];
+      candidates = candidates.filter((lesson) => subjectKey(lesson.teacher || "").split(" ")[0] === surname);
+    }
+    if (candidates.length !== 1) continue;
+    const number = candidates[0].number;
+    if (!result.has(number)) result.set(number, []);
+    result.get(number).push(mark);
+  }
+  return result;
+}
+
+function journalSnapshot(data, at) {
+  if (!Array.isArray(data.marks) || data.marks.length > 5000)
+    throw new Error("ММИС вернул журнал в неизвестном формате.");
+  const marks = data.marks.map((row) => {
+    const options = [["subject", 100], ["teacher", 100], ["kind", 80], ["label", 40]];
+    const clean = {};
+    for (const [field, limit] of options) {
+      if (typeof row[field] !== "string" || row[field].length > limit)
+        throw new Error("ММИС вернул неизвестную запись журнала.");
+      clean[field] = row[field].trim();
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date) ||
+        daykey(new Date(row.date + "T12:00:00")) !== row.date || !clean.subject || !clean.label)
+      throw new Error("ММИС вернул неизвестную запись журнала.");
+    return { ...clean, date: row.date, attendance: row.attendance === true };
+  });
+  marks.sort((a, b) => b.date.localeCompare(a.date));
+  const loaded = Number.isInteger(data.loaded) && data.loaded >= 0 ? data.loaded : null;
+  const total = Number.isInteger(data.total) && data.total >= loaded ? data.total : null;
+  return { at, complete: data.complete === true, loaded, total, marks };
+}
+
+function refreshMmisJournal(session) {
+  if (pendingMmisJournal) return pendingMmisJournal.promise;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 65_000);
+  const promise = fetchMmisJournal(session, controller.signal).finally(() => {
+    clearTimeout(timeout);
+    if (pendingMmisJournal?.promise === promise) pendingMmisJournal = undefined;
+  });
+  pendingMmisJournal = { controller, promise };
+  return promise;
+}
+
+async function fetchMmisJournal(session, signal) {
+  const accountKey = "diary.mmis.v1." + session.scope;
+  const response = await fetch("/api/mmis/journal", { cache: "no-store", signal });
+  if (response.status === 401 && !signal.aborted && storageKey === accountKey) {
+    await mmisSession();
+    return null;
+  }
+  if (!response.ok) throw new Error("Не удалось получить журнал ММИС.");
+  if (response.headers.get("X-Diary-Account") !== session.scope) return null;
+  const latest = journalSnapshot(await response.json(), new Date().toISOString());
+  if (signal.aborted || storageKey !== accountKey) return null;
+  if (!latest.complete && store.mmisJournal?.complete)
+    throw new Error("ММИС вернул только часть журналов. Показана предыдущая копия.");
+  const next = { ...store, mmisJournal: latest };
+  if (save(next)) store = next;
+  render();
+  return latest;
+}
+
+function mmisJournalDialog() {
+  const session = currentMmisSession;
+  showModal(`<h2>Журнал занятий</h2><p class="note" role="status" id="journal-status"></p>
+    <div id="journal-list"></div><div class="actions">
+    <button class="secondary" data-action="close">Закрыть</button>
+    ${session?.schedule ? '<button class="primary" id="journal-refresh">Обновить</button>' : ""}
+    </div>`);
+  const status = $("#journal-status"), list = $("#journal-list"), refresh = $("#journal-refresh");
+  function display(journal) {
+    const progress = journal?.loaded !== null && journal?.total !== null && journal?.loaded < journal?.total
+      ? ` (${journal.loaded} из ${journal.total})` : "";
+    status.textContent = journal
+      ? (journal.complete ? "Обновлено · " : "Загружена часть журналов" + progress + " · ") + new Date(journal.at).toLocaleString("ru-RU")
+      : "Журнал занятий ещё не загружен.";
+    list.replaceChildren();
+    if (!journal?.marks.length) {
+      if (journal) list.textContent = "За этот учебный год нет записей.";
+      return;
+    }
+    const subjects = [...new Set(journal.marks.map((mark) => mark.subject))].sort((a, b) => a.localeCompare(b, "ru"));
+    list.innerHTML = `<div class="formrow"><label for="journal-subject">Дисциплина</label>
+      <select class="input" id="journal-subject"><option value="">Все дисциплины</option>
+      ${subjects.map((subject) => `<option value="${esc(subject)}">${esc(subject)}</option>`).join("")}</select></div>
+      <div id="journal-entries"></div>`;
+    const select = $("#journal-subject");
+    const renderMarks = () => {
+      $("#journal-entries").innerHTML = journal.marks.filter((mark) => !select.value || mark.subject === select.value)
+        .map((mark) => `<div class="lesson"><div class="subject"><strong>${esc(mark.subject)}</strong>
+          <span class="teacher">${esc(fmt(new Date(mark.date + "T12:00:00"), { day: "numeric", month: "short", year: "numeric" }))}${mark.kind ? " · " + esc(mark.kind) : ""}</span>
+          ${mark.teacher ? `<span class="teacher">${esc(mark.teacher)}</span>` : ""}</div>
+          <span class="grade grade-mm ${mark.label === "2" ? "red" : mark.attendance ? "blue" : ""}">${esc(mark.label)}</span></div>`).join("");
+    };
+    select.onchange = renderMarks;
+    renderMarks();
+  }
+  display(store.mmisJournal);
+  if (!refresh) return;
+  refresh.onclick = async () => {
+    refresh.disabled = true;
+    status.textContent = "Загружаю журналы ММИС…";
+    try {
+      const latest = await refreshMmisJournal(session);
+      if (status.isConnected && modal.open) {
+        if (latest) display(latest);
+        else status.textContent = "Войди в ММИС, чтобы обновить журнал.";
+      }
+    } catch (error) {
+      status.textContent = error.message || "Не удалось обновить журнал.";
+    } finally {
+      refresh.disabled = false;
+    }
+  };
+  if (!store.mmisJournal || pendingMmisJournal) refresh.click();
+}
+
+function scheduleSnapshot(group, lessons, at) {
+  const days = {};
+  const validTime = (time) => /^([01]\d|2[0-3]):[0-5]\d$/.test(time || "") ? time : "";
+  const field = (text, max) => typeof text === "string" ? text.trim().slice(0, max) : "";
+  const combine = (a, b, max) => !a || a === b ? b : b ? field(a + " / " + b, max) : a;
+  if (!Array.isArray(lessons) || !lessons.length || lessons.length > 3000)
+    throw new Error("ММИС не вернул занятия.");
+  for (const row of lessons) {
+    const { date, number } = row;
+    const parsedDate = new Date(date + "T12:00:00");
+    const name = field(row.name, 100);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || daykey(parsedDate) !== date ||
+        !Number.isInteger(number) || number < 1 || number > 12 || !name)
+      throw new Error("ММИС вернул расписание в неизвестном формате.");
+    const slots = days[date] ??= [];
+    const existing = slots.find((lesson) => lesson.number === number);
+    const teacher = field(row.teacher, 100), room = field(row.room, 40);
+    if (existing) {
+      existing.name = combine(existing.name, name, 100);
+      existing.teacher = combine(existing.teacher, teacher, 100);
+      existing.room = combine(existing.room, room, 40);
+      existing.replacement ||= row.replacement === true;
+    } else {
+      slots.push({
+        number, name, teacher, room, start: validTime(row.start), end: validTime(row.end),
+        replacement: row.replacement === true,
+      });
+    }
+  }
+  const dates = Object.keys(days).sort();
+  for (const slots of Object.values(days)) slots.sort((a, b) => a.number - b.number);
+  return { group: field(group, 40) || "Группа ММИС", from: dates[0], to: dates.at(-1), at, days };
+}
+
+function refreshMmisSchedule(session) {
+  if (pendingMmisSchedule) return pendingMmisSchedule.promise;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 27_000);
+  const promise = fetchMmisSchedule(session, controller.signal).finally(() => {
+    clearTimeout(timeout);
+    if (pendingMmisSchedule?.promise === promise) pendingMmisSchedule = undefined;
+  });
+  pendingMmisSchedule = { controller, promise };
+  return promise;
+}
+
+async function fetchMmisSchedule(session, signal) {
+  const accountKey = "diary.mmis.v1." + session.scope;
+  const response = await fetch("/api/mmis/schedule", { cache: "no-store", signal });
+  if (response.status === 401 && !signal.aborted && storageKey === accountKey) {
+    await mmisSession();
+    return false;
+  }
+  if (!response.ok) throw new Error("Не удалось получить расписание ММИС.");
+  if (response.headers.get("X-Diary-Account") !== session.scope) return false;
+  const { group, lessons } = await response.json();
+  if (signal.aborted || storageKey !== accountKey) return false;
+
+  const snapshot = scheduleSnapshot(group, lessons, new Date().toISOString());
+  const groups = store.groups.filter((item) => item.id !== mmisGroupId);
+  const next = {
+    ...store, mmisSchedule: snapshot,
+    groups: [...groups, { id: mmisGroupId, name: snapshot.group, demo: false }],
+    group: !store.mmisSchedule && store.group === "demo" ? mmisGroupId : store.group,
+  };
+  if (!save(next)) return false;
+  store = next;
+  render();
+  return true;
 }
 
 function refreshMmisGrades(session) {
@@ -413,6 +643,7 @@ async function mmisAccountDialog() {
       actions.innerHTML = `<div class="actions">
         <button type="button" class="primary" data-action="mmisDirectLogin">Войти в ММИС</button>
         ${store.mmisGrades ? '<button type="button" class="secondary" data-action="mmisGrades">Сохранённые оценки</button>' : ""}
+        ${store.mmisJournal ? '<button type="button" class="secondary" data-action="mmisJournal">Журнал занятий</button>' : ""}
         ${session.expired ? '<button type="button" class="secondary" id="mmis-account-logout">Выйти из Diary</button>' : ""}
         </div>`;
       const logout = $("#mmis-account-logout");
@@ -442,21 +673,39 @@ async function mmisAccountDialog() {
     if (session.grades || store.mmisGrades) {
       actions.insertAdjacentHTML(
         "beforebegin",
-        `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>Оценки ММИС</span>${icon("right")}</button>`,
+        `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>${directMmis ? "Зачётная книжка" : "Оценки ММИС"}</span>${icon("right")}</button>`,
       );
     }
+    if (session.schedule || store.mmisJournal)
+      actions.insertAdjacentHTML("beforebegin", `<button class="setting setting-action" data-action="mmisJournal">${icon("book")}<span>Журнал занятий</span>${icon("right")}</button>`);
     actions.innerHTML = `<div class="actions">${session.csv ? '<button type="button" class="primary" id="mmis-account-sync">Получить данные</button>' : ""}
+      ${session.schedule ? '<button type="button" class="primary" id="mmis-account-schedule">Обновить расписание</button>' : ""}
       <button type="button" class="secondary" id="mmis-account-logout">Выйти из Diary</button></div>`;
     const logout = $("#mmis-account-logout");
     const sync = $("#mmis-account-sync");
+    const schedule = $("#mmis-account-schedule");
     const busy = (value) => {
       logout.disabled = value;
       if (sync) sync.disabled = value;
+      if (schedule) schedule.disabled = value;
     };
     logout.onclick = async () => {
       busy(true);
       await signOutMmis(status, logout);
       busy(false);
+    };
+    if (schedule) schedule.onclick = async () => {
+      busy(true);
+      status.textContent = "Получаю расписание…";
+      try {
+        status.textContent = await refreshMmisSchedule(session)
+          ? "Расписание обновлено."
+          : "Для загрузки расписания проверь сеанс ММИС.";
+      } catch {
+        status.textContent = "Не удалось обновить расписание. Сохранённые пары доступны.";
+      } finally {
+        busy(false);
+      }
     };
     if (sync)
       sync.onclick = async () => {
@@ -1219,6 +1468,19 @@ function validateBackup(text) {
       };
     }
   }
+  if (ids.has(mmisGroupId) && typeof d.mmisSchedule?.at === "string" &&
+      !isNaN(Date.parse(d.mmisSchedule.at)) && d.mmisSchedule.days &&
+      typeof d.mmisSchedule.days === "object" && !Array.isArray(d.mmisSchedule.days)) {
+    const lessons = [];
+    for (const [date, slots] of Object.entries(d.mmisSchedule.days)) {
+      if (!Array.isArray(slots) || slots.length > 12 || lessons.length + slots.length > 3000)
+        throw Error("Неверное расписание ММИС");
+      for (const slot of slots) lessons.push({ ...slot, date });
+    }
+    clean.mmisSchedule = scheduleSnapshot(d.mmisSchedule.group, lessons, d.mmisSchedule.at);
+  }
+  if (typeof d.mmisJournal?.at === "string" && !isNaN(Date.parse(d.mmisJournal.at)))
+    clean.mmisJournal = journalSnapshot(d.mmisJournal, d.mmisJournal.at);
   if (typeof d.syncUrl === "string" && d.syncUrl.length <= 1024) {
     try {
       clean.syncUrl = getSyncUrl(d.syncUrl);
@@ -1316,6 +1578,9 @@ document.addEventListener("click", (e) => {
     case "mmisGrades":
       if (hasMmisAccount) mmisGradesDialog();
       break;
+    case "mmisJournal":
+      if (directMmis) mmisJournalDialog();
+      break;
     case "importedGrades":
       mmisGradesDialog(true);
       break;
@@ -1340,11 +1605,8 @@ if (globalThis.DiaryAndroid) {
     navigate("settings");
     mmisAccountDialog();
   };
-  if (directMmis) globalThis.diaryMmisResume = () => {
-    mmisSession().then((session) => {
-      if (session.grades) return refreshMmisGrades(session);
-    }).catch(() => {});
-  };
+  if (directMmis) globalThis.diaryMmisResume = () =>
+    mmisSession().then(refreshMmisData).catch(() => {});
 }
 render();
 if (hasMmisAccount) {

@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import android.util.Log;
 import android.webkit.WebResourceResponse;
 
 import org.json.JSONArray;
@@ -27,6 +28,8 @@ import java.time.format.ResolverStyle;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.UUID;
 
 import javax.crypto.Cipher;
@@ -38,6 +41,9 @@ final class MmisAccount {
     private static final String ORIGIN = "http://82.194.246.66";
     private static final String LOGIN = "/api/tokenauth";
     private static final String GRADES = "/api/EducationalActivity/ZachBook?studentID=null";
+    private static final String SCHEDULE = "/api/Rasp?idStudent=";
+    private static final String JOURNAL_LIST = "/api/Journals/JournalList";
+    private static final String JOURNAL = "/api/Journals/Journal?journalID=";
     private static final String SCHOOL = "Егорьевский АТК";
     private static final String KEY_ALIAS = "diary-mmis-direct";
     private static final int TIMEOUT = 6_000;
@@ -96,7 +102,9 @@ final class MmisAccount {
     }
 
     static boolean accepts(String method, String path) {
-        return "GET".equals(method) && ("/api/mmis/session".equals(path) || "/api/mmis/grades".equals(path))
+        return "GET".equals(method) && ("/api/mmis/session".equals(path)
+            || "/api/mmis/grades".equals(path) || "/api/mmis/schedule".equals(path)
+            || "/api/mmis/journal".equals(path))
             || "POST".equals(method) && "/auth/mmis/logout".equals(path);
     }
 
@@ -108,7 +116,8 @@ final class MmisAccount {
                     JSONObject info = new JSONObject().put("connected", session != null);
                     if (session != null) {
                         info.put("scope", session.scope).put("name", SCHOOL).put("csv", false)
-                            .put("grades", session.token != null).put("expired", session.token == null);
+                            .put("grades", session.token != null).put("schedule", session.token != null)
+                            .put("expired", session.token == null);
                     }
                     return response(200, info, null);
                 case "/auth/mmis/logout":
@@ -121,16 +130,167 @@ final class MmisAccount {
                         clearSession(session, true);
                         return response(401, null, null);
                     }
-                    if (grades.status != 200 || grades.body.optInt("state") != 1)
+                    if (grades.status != 200 || grades.body.optInt("state") != 1) {
+                        Log.w("DiaryMmis", "Gradebook unavailable (HTTP " + grades.status + ")");
                         return response(502, null, null);
+                    }
                     JSONObject marks = new JSONObject().put("subjects", subjects(data(grades.body).getJSONArray("zachBook")));
                     return active == session ? response(200, marks, session.scope) : response(401, null, null);
+                case "/api/mmis/schedule":
+                case "/api/mmis/journal":
+                    if (session == null || session.token == null) return response(401, null, null);
+                    Reply profile = request(LOGIN, null, session.token);
+                    if (profile.status == 401 || profile.status == 403) {
+                        clearSession(session, true);
+                        return response(401, null, null);
+                    }
+                    long id = data(profile.body).getJSONObject("user").getLong("userID");
+                    if (profile.status != 200 || profile.body.optInt("state") != 1 || id >= 0
+                            || id < -Integer.MAX_VALUE)
+                        return response(502, null, null);
+                    if (path.equals("/api/mmis/journal")) {
+                        JSONObject journal = journal(session, id);
+                        return active == session ? response(200, journal, session.scope) : response(401, null, null);
+                    }
+                    Reply schedule = request(SCHEDULE + (-id), null, session.token);
+                    if (schedule.status != 200 || schedule.body.optInt("state") != 1)
+                        return response(502, null, null);
+                    JSONObject lessons = schedule(data(schedule.body));
+                    return active == session ? response(200, lessons, session.scope) : response(401, null, null);
                 default:
                     return response(404, null, null);
             }
         } catch (IOException | JSONException | RuntimeException error) {
+            Log.w("DiaryMmis", "MMIS request failed: " + error.getClass().getSimpleName());
             return response(502, null, null);
         }
+    }
+
+    private JSONObject journal(Session session, long id) throws IOException, JSONException {
+        Set<Integer> ids = new LinkedHashSet<>();
+        boolean complete = true;
+        // The journal list is scoped to the logged-in user when teacher and group are unset.
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Europe/Moscow"));
+        int firstYear = today.getYear() - (today.getMonthValue() < 9 ? 1 : 0);
+        for (int sem = 1; sem <= 2; sem++) {
+            if (active != session) break;
+            Reply list = request(JOURNAL_LIST + "?prepID=null&groupID=null&typeJournal=1"
+                + "&year=" + firstYear + "-" + (firstYear + 1) + "&sem=" + sem, null, session.token);
+            JSONArray entries = data(list.body).optJSONArray("returnList");
+            if (list.status != 200 || list.body.optInt("state") != 1 || entries == null) {
+                Log.w("DiaryMmis", "Journal list unavailable for semester " + sem
+                    + " (HTTP " + list.status + ", state " + list.body.optInt("state") + ")");
+                complete = false;
+                continue;
+            }
+            for (int i = 0; i < entries.length(); i++) {
+                int journalId = entries.getJSONObject(i).optInt("id");
+                if (journalId > 0) ids.add(journalId);
+            }
+        }
+        if (ids.size() > 80) throw new JSONException("Too many journals");
+        JSONArray marks = new JSONArray();
+        int loaded = 0;
+        int unavailable = 0;
+        long deadline = android.os.SystemClock.elapsedRealtime() + 42_000;
+        for (int journalId : ids) {
+            if (active != session || android.os.SystemClock.elapsedRealtime() >= deadline) {
+                complete = false;
+                break;
+            }
+            try {
+                Reply reply = request(JOURNAL + journalId, null, session.token);
+                if (reply.status != 200 || reply.body.optInt("state") != 1) {
+                    complete = false;
+                    unavailable++;
+                    continue;
+                }
+                appendJournalMarks(data(reply.body), id, marks);
+                loaded++;
+            } catch (IOException | JSONException | RuntimeException error) {
+                complete = false;
+                unavailable++;
+            }
+        }
+        if (!complete && loaded == 0) throw new IOException("Student journals unavailable");
+        Log.i("DiaryMmis", "Journals loaded " + loaded + "/" + ids.size() + ", unavailable "
+            + unavailable + ", entries " + marks.length());
+        return new JSONObject().put("marks", marks).put("complete", complete)
+            .put("loaded", loaded).put("total", ids.size());
+    }
+
+    private static void appendJournalMarks(JSONObject journal, long studentId, JSONArray target)
+            throws JSONException {
+        JSONArray students = journal.getJSONArray("journalData");
+        JSONObject own = null;
+        for (int i = 0; i < students.length(); i++) {
+            JSONObject row = students.getJSONObject(i);
+            long rowId = row.optLong("id", 0);
+            if (rowId == studentId || rowId == -studentId) {
+                own = row;
+                break;
+            }
+        }
+        if (own == null) return;
+        JSONObject info = journal.getJSONObject("journalInfo");
+        String subject = field(info, "dis", 100);
+        if (subject.isEmpty()) return;
+        String teacher = field(info, "teacherName", 100);
+        String kind = field(info, "type", 80);
+        JSONArray definitions = journal.getJSONArray("journalVal");
+        Map<Integer, JSONObject> values = new HashMap<>();
+        for (int i = 0; i < definitions.length(); i++) {
+            JSONObject value = definitions.getJSONObject(i);
+            if (value.optBoolean("isMark") || value.optBoolean("isPass"))
+                values.put(value.getInt("id"), value);
+        }
+        JSONArray dates = journal.getJSONArray("journalDates");
+        for (int i = 0; i < dates.length(); i++) {
+            JSONObject item = dates.getJSONObject(i);
+            JSONObject value = values.get(own.optInt(item.getString("dateID"), 0));
+            if (value == null) continue;
+            String date = field(item, "date", 10);
+            String label = field(value, "value", 40);
+            if (date.isEmpty() || label.isEmpty()) continue;
+            double number = value.optDouble("numberValue");
+            if (Double.isNaN(number) && label.matches("[2-5]"))
+                number = Double.parseDouble(label);
+            if (target.length() >= 5000) throw new JSONException("Too many journal marks");
+            target.put(new JSONObject().put("date", LocalDate.parse(date).toString())
+                .put("subject", subject).put("teacher", teacher).put("kind", kind)
+                .put("label", label).put("attendance", value.optBoolean("isPass"))
+                .put("value", number >= 2 && number <= 5 ? number : JSONObject.NULL));
+        }
+    }
+
+    private static JSONObject schedule(JSONObject data) throws JSONException {
+        JSONArray rows = data.getJSONArray("rasp");
+        if (data.optBoolean("isCyclicalSchedule") || rows.length() > 3000)
+            throw new JSONException("Unsupported schedule");
+        String group = "";
+        JSONObject info = data.optJSONObject("info");
+        if (info != null && info.optJSONObject("group") != null)
+            group = field(info.getJSONObject("group"), "name", 40);
+        JSONArray lessons = new JSONArray();
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.getJSONObject(i);
+            if (group.isEmpty()) group = field(row, "группа", 40);
+            String date = field(row, "дата", 10);
+            int number = row.optInt("номерЗанятия", 0);
+            String subject = field(row, "дисциплина", 100);
+            if (date.isEmpty() || number < 1 || number > 12 || subject.isEmpty()
+                    || row.optBoolean("элементГрафика")) continue;
+            String teacher = field(row, "фиоПреподавателя", 100);
+            if (teacher.isEmpty()) teacher = field(row, "преподаватель", 100);
+            lessons.put(new JSONObject().put("date", LocalDate.parse(date).toString())
+                .put("number", number).put("name", subject).put("teacher", teacher)
+                .put("room", field(row, "аудитория", 40))
+                .put("start", field(row, "начало", 5))
+                .put("end", field(row, "конец", 5))
+                .put("replacement", row.optBoolean("замена")));
+        }
+        return new JSONObject().put("group", group.isEmpty() ? "Группа ММИС" : group)
+            .put("lessons", lessons);
     }
 
     private static JSONArray subjects(JSONArray rows) throws JSONException {
@@ -138,8 +298,10 @@ final class MmisAccount {
         Map<String, JSONArray> bySubject = new LinkedHashMap<>();
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.getJSONObject(i);
-            int mark = row.getInt("markNumber");
-            if (mark == 0) continue;
+            Object value = row.opt("markNumber");
+            if (!(value instanceof Number)) continue;
+            int mark = ((Number) value).intValue();
+            if (mark == 0 || mark != ((Number) value).doubleValue()) continue;
             String subject = field(row, "dis", 160);
             if (subject.isEmpty()) continue;
             JSONArray marks = bySubject.get(subject);
@@ -201,7 +363,8 @@ final class MmisAccount {
                 throw new IOException("Expected MMIS JSON");
             }
             InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            int limit = GRADES.equals(path) ? 2_000_000 : 65_536;
+            int limit = GRADES.equals(path) || path.startsWith(SCHEDULE)
+                || path.startsWith(JOURNAL_LIST) || path.startsWith(JOURNAL) ? 2_000_000 : 65_536;
             try (InputStream input = stream; ByteArrayOutputStream body = new ByteArrayOutputStream()) {
                 if (input == null) return new Reply(status, new JSONObject());
                 byte[] buffer = new byte[8192];
