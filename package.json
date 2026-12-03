@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:auth": "node --test tests/mmis-auth.test.mjs"
+    "test:auth": "node --test tests/mmis-auth.test.mjs",
+    "test:http": "node --test tests/mmis-http.test.mjs"
   }
 }
