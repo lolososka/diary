@@ -91,6 +91,9 @@ jobs:
         name: Test OAuth with local HTTPS fixtures
         run: npm run test:auth
       - if: steps.source.outputs.available == 'true'
+        name: Test EATK HTTP provider with local fixtures
+        run: npm run test:http
+      - if: steps.source.outputs.available == 'true'
         name: Validate Compose and boot the server container
         run: |
           cp .env.example .env

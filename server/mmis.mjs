@@ -79,6 +79,11 @@ function providerConfig(entry) {
     name.length > 100
   )
     throw new Error("Invalid MMIS provider ID or name.");
+  if (entry.mode === "password") {
+    if (entry.origin !== "http://82.194.246.66" || id !== "eatk")
+      throw new Error("Password mode is limited to the EATK MMIS host.");
+    return { id, name: name.trim(), origin: entry.origin, mode: "password" };
+  }
   const origin = httpsOrigin(entry.origin, "MMIS provider origin");
   if (
     typeof clientId !== "string" ||
@@ -89,7 +94,7 @@ function providerConfig(entry) {
     throw new Error("Missing MMIS OAuth client credentials.");
   const csv = exportUrl(csvPath, origin);
   const grades = exportUrl(gradesPath, origin);
-  return { id, name: name.trim(), origin, clientId, clientSecret, csv, grades };
+  return { id, name: name.trim(), origin, clientId, clientSecret, csv, grades, mode: "oauth" };
 }
 
 function configFor(settings) {
@@ -119,7 +124,10 @@ function configFor(settings) {
       throw new Error("Duplicate MMIS provider ID.");
     providers.set(provider.id, provider);
   }
-  return { publicOrigin, providers };
+  if ([...providers.values()].some((provider) => provider.mode === "password") &&
+      (!settings.DIARY_SCOPE_SECRET || settings.DIARY_SCOPE_SECRET.length < 32))
+    throw new Error("DIARY_SCOPE_SECRET must be at least 32 characters.");
+  return { publicOrigin, providers, scopeSecret: settings.DIARY_SCOPE_SECRET };
 }
 
 function cookie(name, value, maxAge) {
@@ -169,6 +177,67 @@ function json(res, status, value) {
 function redirect(res, destination) {
   res.writeHead(303, { Location: destination });
   res.end();
+}
+
+function htmlEscape(value) {
+  return String(value).replace(/[&<>"']/g, (char) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char],
+  );
+}
+
+function passwordPage(res, state, provider, notice = "", otp = false) {
+  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  return reply(res, 200, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Вход в ММИС · Diary</title><style>body{font:16px system-ui;max-width:28rem;margin:3rem auto;padding:0 1rem;line-height:1.5}label{display:block;margin:1rem 0}input{display:block;width:100%;box-sizing:border-box;padding:.7rem;font:inherit}button{padding:.8rem 1.2rem;font:inherit}</style>
+<h1>Вход в ММИС · ${htmlEscape(provider.name)}</h1>
+<p>Пароль передаётся от Diary к Render по HTTPS, затем от Render к ММИС по HTTP.</p>
+${notice ? `<p role="alert">${htmlEscape(notice)}</p>` : ""}
+<form method="post" action="/auth/mmis/password" autocomplete="on">
+<input type="hidden" name="state" value="${state}">
+<label>Логин<input name="username" type="text" autocomplete="username" required maxlength="200"></label>
+<label>Пароль<input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
+${otp ? '<label>Код подтверждения<input name="otp" inputmode="numeric" autocomplete="one-time-code" required maxlength="20"></label>' : ""}
+<button type="submit">Войти</button></form></html>`, "text/html; charset=utf-8");
+}
+
+async function boundedRequest(req, limit) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error("Request exceeds limit.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size).toString("utf8");
+}
+
+function mmisGradebook(result) {
+  if (result?.state !== 1 || !Array.isArray(result?.data?.zachBook))
+    throw new Error("Invalid MMIS gradebook.");
+  const rows = result.data.zachBook;
+  if (rows.length > 2000) throw new Error("MMIS gradebook exceeds limit.");
+  const subjects = new Map();
+  for (const row of rows) {
+    if (!row || typeof row.dis !== "string") throw new Error("Invalid MMIS grade row.");
+    const number = row.markNumber;
+    if (!Number.isInteger(number) || number === 0) continue;
+    const key = row.dis.trim();
+    if (!key) continue;
+    let date = null;
+    if (typeof row.date === "string" && row.date.trim()) {
+      const match = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(row.date.trim());
+      if (!match) throw new Error("Invalid MMIS grade date.");
+      date = `${match[3]}-${match[2]}-${match[1]}`;
+    }
+    if (!subjects.has(key)) subjects.set(key, { subject: key, teacher: row.teacherName || "", marks: [] });
+    subjects.get(key).marks.push({
+      value: number >= 2 && number <= 5 ? number : null,
+      label: number >= 2 && number <= 5 ? "" : String(row.mark || "Зачёт"),
+      date,
+      kind: row.controlForm || "",
+    });
+  }
+  return normalizeGrades([...subjects.values()]);
 }
 
 function apkLanding(res, title) {
@@ -282,8 +351,12 @@ export function createDiaryServer(settings) {
           state,
           provider,
           apkChallenge: apk?.challenge,
+          attempts: 0,
           expiresAt: Date.now() + STATE_TTL * 1000,
         });
+        res.setHeader("Set-Cookie", cookie(STATE_COOKIE, id, STATE_TTL));
+        if (provider.mode === "password")
+          return passwordPage(res, state, provider);
         const authorize = new URL("/WebApp/", provider.origin);
         const params = new URLSearchParams({
           client_id: provider.clientId,
@@ -291,8 +364,82 @@ export function createDiaryServer(settings) {
           state,
         });
         authorize.hash = "/Authorize?" + params.toString();
-        res.setHeader("Set-Cookie", cookie(STATE_COOKIE, id, STATE_TTL));
         return redirect(res, authorize.href);
+      }
+
+      if (pathname === "/auth/mmis/password" && method === "POST") {
+        if (req.headers.origin && req.headers.origin !== cfg.publicOrigin)
+          return reply(res, 403, "Источник запроса недопустим.");
+        if (!/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers["content-type"] || ""))
+          return reply(res, 415, "Неверный формат входа.");
+        const id = cookieValue(req, STATE_COOKIE);
+        const record = activeRecord(pending, id);
+        if (!record || record.provider.mode !== "password")
+          return reply(res, 400, "Начни вход заново в Diary.");
+        if (++record.attempts > 5)
+          return reply(res, 429, "Слишком много попыток. Начни вход заново.");
+        const form = new URLSearchParams(await boundedRequest(req, 4096));
+        const state = form.get("state") || "";
+        if (!keyPattern.test(state) ||
+            !timingSafeEqual(Buffer.from(state), Buffer.from(record.state)))
+          return reply(res, 403, "Неверный код входа.");
+        const username = form.get("username") || "";
+        const password = form.get("password") || "";
+        const otp = form.get("otp") || "";
+        if (!username || username.length > 200 || !password || password.length > 200 || otp.length > 20)
+          return passwordPage(res, state, record.provider, "Проверь поля входа.");
+        if (!record.fingerprint) {
+          const fpResponse = await fetchUpstream(
+            new URL("/api/UserInfo/Devices/RandomIdentity", record.provider.origin),
+            "application/json",
+          );
+          if (!fpResponse.ok) return reply(res, 502, "ММИС не выдал идентификатор устройства.");
+          const fpData = JSON.parse((await boundedBody(fpResponse, 4096)).toString("utf8"));
+          record.fingerprint = fpData?.data?.randomIdentity;
+        }
+        const fingerprint = record.fingerprint;
+        if (typeof fingerprint !== "string" || !fingerprint || fingerprint.length > 1024)
+          return reply(res, 502, "ММИС не выдал идентификатор устройства.");
+        const loginResponse = await fetch(new URL("/api/tokenauth", record.provider.origin), {
+          method: "POST",
+          headers: { Accept: "application/json", "Content-Type": "application/json", fp: fingerprint },
+          body: JSON.stringify({ userName: username, password, fingerprint, otpCode: otp || undefined, redirect: false }),
+          redirect: "error",
+          signal: AbortSignal.timeout(10_000),
+        });
+        const login = JSON.parse((await boundedBody(loginResponse, 65_536)).toString("utf8"));
+        if (login?.data?.require2FA)
+          return passwordPage(res, state, record.provider, "Введи код подтверждения и повтори вход.", true);
+        const token = login?.data?.accessToken;
+        if (!loginResponse.ok || login?.state !== 1 || typeof token !== "string" ||
+            !/^[\x21-\x7e]{1,8192}$/.test(token))
+          return passwordPage(res, state, record.provider, "ММИС отклонил логин или пароль.");
+        const infoResponse = await fetchUpstream(
+          new URL("/api/tokenauth", record.provider.origin), "application/json", token,
+        );
+        if (!infoResponse.ok) return reply(res, 502, "ММИС не подтвердил профиль студента.");
+        const info = JSON.parse((await boundedBody(infoResponse, 65_536)).toString("utf8"));
+        const subjectId = info?.data?.user?.userID;
+        if (info?.state !== 1 || !Number.isSafeInteger(subjectId) || subjectId >= 0)
+          return reply(res, 403, "Войти может только студент.");
+        pending.delete(id);
+        res.setHeader("Set-Cookie", cookie(STATE_COOKIE, "", 0));
+        const scope = createHmac("sha256", cfg.scopeSecret)
+          .update(record.provider.id + ":" + String(subjectId)).digest("hex");
+        const account = { provider: record.provider, scope, subjectId, token };
+        if (record.apkChallenge) {
+          activeRecord(apkResults, "");
+          if (apkResults.size >= MAX_ACTIVE) return reply(res, 503, "Попробуй войти позже.");
+          apkResults.set(record.apkChallenge, { ...account, expiresAt: Date.now() + APK_RESULT_TTL * 1000 });
+          return apkLanding(res, "ММИС подтвердил вход");
+        }
+        const previous = cookieValue(req, SESSION_COOKIE);
+        sessions.delete(previous);
+        if (sessions.size >= MAX_ACTIVE) return reply(res, 503, "Попробуй войти позже.");
+        const sessionId = freshKey();
+        sessions.set(sessionId, { ...account, apk: false, expiresAt: Date.now() + SESSION_TTL * 1000 });
+        res.setHeader("Set-Cookie", [cookie(STATE_COOKIE, "", 0), cookie(SESSION_COOKIE, sessionId, SESSION_TTL)]);
+        return redirect(res, "/?mmis=account");
       }
 
       if (pathname === callbackPath && method === "GET") {
@@ -393,7 +540,7 @@ export function createDiaryServer(settings) {
             scope: session.scope,
             name: session.provider.name,
             csv: Boolean(session.provider.csv),
-            grades: Boolean(session.provider.grades),
+            grades: session.provider.mode === "password" || Boolean(session.provider.grades),
           });
         const providers = [...cfg.providers.values()].map(
           ({ id: providerId, name }) => ({ id: providerId, name }),
@@ -422,7 +569,9 @@ export function createDiaryServer(settings) {
           return reply(res, 401, "Войди через MMIS.");
         const grades = pathname.endsWith("/grades");
         const destination = grades
-          ? session.provider.grades
+          ? session.provider.mode === "password"
+            ? new URL("/api/EducationalActivity/ZachBook?studentID=null", session.provider.origin)
+            : session.provider.grades
           : session.provider.csv;
         const format = grades ? "application/json" : "text/csv";
         const contentType = grades
@@ -449,6 +598,11 @@ export function createDiaryServer(settings) {
           return reply(res, 401, "Сеанс завершён.");
         if (grades) {
           const result = JSON.parse(body.toString("utf8"));
+          if (session.provider.mode === "password") {
+            const subjects = mmisGradebook(result);
+            res.setHeader("X-Diary-Account", session.scope);
+            return json(res, 200, { subjects });
+          }
           if (result?.studentId !== session.subjectId)
             return reply(res, 403, "Источник не подтвердил владельца оценок.");
           const subjects = normalizeGrades(result.subjects);

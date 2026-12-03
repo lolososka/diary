@@ -46,6 +46,7 @@ export function normalizeGrades(subjects) {
       }
       return {
         value,
+        label: text(mark.label ?? "", 40),
         date: date ?? null,
         kind: text(mark.kind ?? "", 80),
         teacher: text(mark.teacher ?? "", 160),

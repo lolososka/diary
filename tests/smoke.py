@@ -271,6 +271,37 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
         page.get_by_role("button", name="Оценки ММИС").click()
         expect(page.get_by_role("dialog").locator(".grade.red")).to_have_text("2")
+    def test_import_grades_without_an_mmis_account(self):
+        context = self.browser.new_context(service_workers="block")
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.goto(self.origin + "/docs/")
+        page.get_by_role("button", name="Настройки", exact=True).click()
+        page.get_by_role("button", name="Импорт оценок").click()
+        page.get_by_label("Файл оценок").set_input_files({
+            "name": "marks.csv", "mimeType": "text/csv",
+            "buffer": "Предмет;Оценка;Дата;Преподаватель\nФизика;2;03.12.2026;Иванова Анна\nФизика;—;;\n".encode(),
+        })
+        page.get_by_role("button", name="Проверить", exact=True).click()
+        expect(page.get_by_text("Оценок и прочерков · 2")).to_be_visible()
+        page.get_by_role("button", name="Сохранить оценки").click()
+        dialog = page.get_by_role("dialog", name="Импортированные оценки")
+        expect(dialog.locator(".grade.red")).to_have_text("2")
+        expect(dialog.locator(".grade.blue")).to_have_text("—")
+        page.reload()
+        page.get_by_role("button", name="Импортированные оценки").click()
+        expect(dialog.get_by_text("Иванова Анна")).to_be_visible()
+        page.get_by_role("button", name="Закрыть", exact=True).click()
+        page.get_by_role("button", name="Настройки", exact=True).click()
+        page.get_by_role("button", name="Импорт оценок").click()
+        page.get_by_label("Файл оценок").set_input_files({
+            "name": "marks.json", "mimeType": "application/json",
+            "buffer": b'{"subjects":[{"subject":"History","marks":[{"value":5}]}]}',
+        })
+        page.get_by_role("button", name="Проверить", exact=True).click()
+        expect(page.get_by_text("Этот файл заменит предыдущую импортированную ведомость.")).to_be_visible()
+        page.get_by_role("button", name="Сохранить оценки").click()
+        expect(dialog.locator(".grade-mm")).to_have_text("5")
 
 
 if __name__ == "__main__":
