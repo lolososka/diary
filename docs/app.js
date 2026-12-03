@@ -4,9 +4,9 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const hasMmisAccount = Boolean(
-  document.querySelector('meta[name="diary-mmis-account"]'),
+  globalThis.DiaryAndroid || document.querySelector('meta[name="diary-mmis-account"]'),
 );
 const localKey = "diary.v1";
 let storageKey = localKey;
@@ -1217,6 +1217,13 @@ globalThis.diaryBack = () => {
   else return false;
   return true;
 };
+if (globalThis.DiaryAndroid) {
+  globalThis.diaryMmisSignedIn = () => {
+    currentMmisSession = undefined;
+    navigate("settings");
+    mmisAccountDialog();
+  };
+}
 render();
 if (hasMmisAccount) {
   const entry = new URLSearchParams(location.search).get("mmis");

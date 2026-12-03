@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
@@ -8,9 +8,13 @@ const STATE_COOKIE = "__Host-diary-oauth";
 const SESSION_COOKIE = "__Host-diary-session";
 const STATE_TTL = 300;
 const SESSION_TTL = 1800;
+const APK_RESULT_TTL = 120;
 const MAX_ACTIVE = 2000;
 const MAX_EXPORT = 2_000_000;
 const callbackPath = "/auth/mmis/callback";
+const apkStart = "/auth/mmis/apk/start";
+const apkReturn = "io.github.lolososka.diary://mmis/return";
+const keyPattern = /^[a-f0-9]{64}$/;
 const site = new URL("../docs/", import.meta.url);
 const files = new Map([
   ["/index.html", "text/html; charset=utf-8"],
@@ -133,7 +137,11 @@ function cookieValue(request, name) {
     .split(/;\s*/)
     .find((entry) => entry.startsWith(name + "="));
   const value = field?.slice(name.length + 1);
-  return /^[a-f0-9]{64}$/.test(value || "") ? value : "";
+  return keyPattern.test(value || "") ? value : "";
+}
+
+function apkSessionId(req) {
+  return /^Diary ([a-f0-9]{64})$/.exec(req.headers.authorization || "")?.[1] || "";
 }
 
 function freshKey() {
@@ -160,6 +168,14 @@ function json(res, status, value) {
 function redirect(res, destination) {
   res.writeHead(303, { Location: destination });
   res.end();
+}
+
+function apkLanding(res, title) {
+  res.setHeader("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  return reply(res, 200, `<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>${title}</title><h1>${title}</h1>
+<p><a href="${apkReturn}">Вернуться в Diary</a></p></html>`, "text/html; charset=utf-8");
 }
 
 async function boundedBody(response, limit) {
@@ -189,6 +205,8 @@ export function createDiaryServer(settings) {
   const cfg = configFor(settings);
   const callback = new URL(callbackPath, cfg.publicOrigin).href;
   const pending = new Map();
+  const apkLaunches = new Map();
+  const apkResults = new Map();
   const sessions = new Map();
 
   return createServer(async (req, res) => {
@@ -200,22 +218,69 @@ export function createDiaryServer(settings) {
       const method = req.method;
       if (pathname === "/healthz" && method === "GET")
         return reply(res, 200, "ok");
-      if (pathname === "/auth/mmis/start" && method === "GET") {
+      if (pathname === "/auth/mmis/apk/prepare" && method === "POST") {
         if (!cfg.providers.size)
           return reply(res, 503, "Вход через ММИС пока не подключён.");
         const provider = cfg.providers.get(searchParams.get("provider"));
+        const challenge = req.headers["x-diary-challenge"];
+        if (!provider || typeof challenge !== "string" || !keyPattern.test(challenge))
+          return reply(res, 400, "Неверные данные для входа в Diary.");
+        activeRecord(apkLaunches, "");
+        if (apkLaunches.size >= MAX_ACTIVE)
+          return reply(res, 503, "Попробуй войти позже.");
+        const launch = freshKey();
+        apkLaunches.set(launch, {
+          provider,
+          challenge,
+          expiresAt: Date.now() + STATE_TTL * 1000,
+        });
+        return json(res, 200, { launch });
+      }
+
+      if (pathname === "/auth/mmis/apk/redeem" && method === "POST") {
+        const verifier = req.headers["x-diary-verifier"];
+        if (typeof verifier !== "string" || !keyPattern.test(verifier))
+          return reply(res, 400, "Неверные данные для входа в Diary.");
+        const challenge = createHash("sha256").update(verifier).digest("hex");
+        const result = activeRecord(apkResults, challenge);
+        if (!result) return reply(res, 404, "Вход в ММИС ещё не завершён.");
+        const previous = apkSessionId(req);
+        const old = activeRecord(sessions, previous);
+        if (old?.apk) sessions.delete(previous);
+        if (sessions.size >= MAX_ACTIVE)
+          return reply(res, 503, "Попробуй войти позже.");
+        apkResults.delete(challenge);
+        const session = freshKey();
+        sessions.set(session, {
+          ...result,
+          apk: true,
+          expiresAt: Date.now() + SESSION_TTL * 1000,
+        });
+        return json(res, 200, { session });
+      }
+
+      if ((pathname === "/auth/mmis/start" || pathname === apkStart) && method === "GET") {
+        if (!cfg.providers.size)
+          return reply(res, 503, "Вход через ММИС пока не подключён.");
+        const launch = searchParams.get("launch");
+        const apk = pathname === apkStart ? activeRecord(apkLaunches, launch) : null;
+        if (pathname === apkStart && !apk)
+          return reply(res, 400, "Начни вход заново в приложении Diary.");
+        const provider = apk?.provider || cfg.providers.get(searchParams.get("provider"));
         if (!provider)
           return reply(res, 400, "Выбери учебное заведение в Diary.");
         const browser = cookieValue(req, STATE_COOKIE);
         activeRecord(pending, browser);
         if (pending.size >= MAX_ACTIVE)
           return reply(res, 503, "Попробуй войти позже.");
+        if (apk) apkLaunches.delete(launch);
         if (browser) pending.delete(browser);
         const id = freshKey();
         const state = freshKey();
         pending.set(id, {
           state,
           provider,
+          apkChallenge: apk?.challenge,
           expiresAt: Date.now() + STATE_TTL * 1000,
         });
         const authorize = new URL("/WebApp/", provider.origin);
@@ -235,7 +300,7 @@ export function createDiaryServer(settings) {
         const state = searchParams.get("state") || "";
         if (
           !record ||
-          !/^[a-f0-9]{64}$/.test(state) ||
+          !keyPattern.test(state) ||
           !timingSafeEqual(Buffer.from(state), Buffer.from(record.state))
         )
           return reply(
@@ -246,13 +311,16 @@ export function createDiaryServer(settings) {
         pending.delete(id);
         const expiredState = cookie(STATE_COOKIE, "", 0);
         res.setHeader("Set-Cookie", expiredState);
-        if (searchParams.has("error")) return redirect(res, "/?mmis=cancelled");
+        if (searchParams.has("error"))
+          return record.apkChallenge
+            ? apkLanding(res, "Вход в ММИС отменён")
+            : redirect(res, "/?mmis=cancelled");
         const code = searchParams.get("code");
         if (!code || code.length > 2000)
           return reply(res, 400, "MMIS не вернул код входа.");
         const previous = cookieValue(req, SESSION_COOKIE);
         activeRecord(sessions, previous);
-        if (sessions.size >= MAX_ACTIVE && !sessions.has(previous))
+        if (!record.apkChallenge && sessions.size >= MAX_ACTIVE && !sessions.has(previous))
           return reply(
             res,
             503,
@@ -284,6 +352,17 @@ export function createDiaryServer(settings) {
         const scope = createHmac("sha256", provider.clientSecret)
           .update(provider.id + ":" + String(subjectId))
           .digest("hex");
+        const account = { provider, scope, subjectId, token: data.access_token };
+        if (record.apkChallenge) {
+          activeRecord(apkResults, "");
+          if (apkResults.size >= MAX_ACTIVE)
+            return reply(res, 503, "Попробуй войти позже.");
+          apkResults.set(record.apkChallenge, {
+            ...account,
+            expiresAt: Date.now() + APK_RESULT_TTL * 1000,
+          });
+          return apkLanding(res, "ММИС подтвердил вход");
+        }
         sessions.delete(previous);
         if (sessions.size >= MAX_ACTIVE)
           return reply(
@@ -292,10 +371,8 @@ export function createDiaryServer(settings) {
             "Слишком много активных сеансов. Попробуй позже.",
           );
         sessions.set(idNew, {
-          provider,
-          scope,
-          subjectId,
-          token: data.access_token,
+          ...account,
+          apk: false,
           expiresAt: Date.now() + SESSION_TTL * 1000,
         });
         res.setHeader("Set-Cookie", [
@@ -305,10 +382,11 @@ export function createDiaryServer(settings) {
         return redirect(res, "/?mmis=account");
       }
 
-      const id = cookieValue(req, SESSION_COOKIE);
+      const apkId = apkSessionId(req);
+      const id = apkId || cookieValue(req, SESSION_COOKIE);
       if (pathname === "/api/mmis/session" && method === "GET") {
         const session = activeRecord(sessions, id);
-        if (session)
+        if (session && session.apk === Boolean(apkId))
           return json(res, 200, {
             connected: true,
             scope: session.scope,
@@ -327,10 +405,10 @@ export function createDiaryServer(settings) {
       }
 
       if (pathname === "/auth/mmis/logout" && method === "POST") {
-        if (req.headers.origin !== cfg.publicOrigin)
+        if (!apkId && req.headers.origin !== cfg.publicOrigin)
           return reply(res, 403, "Источник запроса недопустим.");
-        sessions.delete(id);
-        res.setHeader("Set-Cookie", cookie(SESSION_COOKIE, "", 0));
+        if (sessions.get(id)?.apk === Boolean(apkId)) sessions.delete(id);
+        if (!apkId) res.setHeader("Set-Cookie", cookie(SESSION_COOKIE, "", 0));
         return reply(res, 204, "");
       }
 
@@ -339,7 +417,8 @@ export function createDiaryServer(settings) {
         method === "GET"
       ) {
         const session = activeRecord(sessions, id);
-        if (!session) return reply(res, 401, "Войди через MMIS.");
+        if (!session || session.apk !== Boolean(apkId))
+          return reply(res, 401, "Войди через MMIS.");
         const grades = pathname.endsWith("/grades");
         const destination = grades
           ? session.provider.grades

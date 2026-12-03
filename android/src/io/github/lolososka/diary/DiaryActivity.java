@@ -16,24 +16,32 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import org.json.JSONException;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class DiaryActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
     private static final String START = "https://" + HOST + "/assets/index.html";
     private static final String MMIS = "http://82.194.246.66/Account/Login.aspx";
+    private static final String MMIS_RETURN = "io.github.lolososka.diary://mmis/return";
     private static final int PICK_FILE = 1;
     private static final int SAVE_FILE = 2;
     private WebView web;
+    private MmisAccount mmisAccount;
+    private final ExecutorService mmisWorker = Executors.newSingleThreadExecutor();
     private ValueCallback<Uri[]> chooser;
     private byte[] pendingBackup;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        mmisAccount = new MmisAccount(this);
         int background = Color.rgb(16, 16, 16);
         getWindow().setStatusBarColor(background);
         getWindow().setNavigationBarColor(background);
@@ -51,6 +59,9 @@ public final class DiaryActivity extends Activity {
                 Uri url = request.getUrl();
                 if (!HOST.equals(url.getHost())) return null;
                 String path = url.getPath();
+                if (isLocal(url) && url.getEncodedQuery() == null
+                        && MmisAccount.accepts(request.getMethod(), path))
+                    return mmisAccount.relay(request.getMethod(), path);
                 if ("https".equals(url.getScheme()) && -1 == url.getPort() &&
                     "GET".equals(request.getMethod()) && path != null && path.startsWith("/assets/")) {
                     String file = path.substring("/assets/".length());
@@ -69,6 +80,11 @@ public final class DiaryActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
                 if (isStartPage(url.toString())) return false;
+                if (request.isForMainFrame() && request.hasGesture() && isLocal(url)
+                        && "/auth/mmis/start".equals(url.getPath())) {
+                    startMmisSignIn(url.getQueryParameter("provider"));
+                    return true;
+                }
                 if (request.isForMainFrame() && request.hasGesture() &&
                     !HOST.equals(url.getHost()) &&
                     ("https".equals(url.getScheme()) || MMIS.equals(url.toString()))) {
@@ -101,6 +117,57 @@ public final class DiaryActivity extends Activity {
         });
         web.addJavascriptInterface(new DiaryBridge(), "DiaryAndroid");
         web.loadUrl(START);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        finishMmisSignIn();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && MMIS_RETURN.equals(intent.getDataString()))
+            finishMmisSignIn();
+    }
+
+    @Override protected void onDestroy() {
+        mmisWorker.shutdownNow();
+        super.onDestroy();
+    }
+
+    private static boolean isLocal(Uri url) {
+        return "https".equals(url.getScheme()) && HOST.equals(url.getHost()) && url.getPort() == -1;
+    }
+
+    private void startMmisSignIn(String provider) {
+        mmisWorker.execute(() -> {
+            try {
+                Uri url = mmisAccount.prepare(provider);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || !isStartPage(web.getUrl())) return;
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE));
+                    } catch (ActivityNotFoundException error) {
+                        toast("Браузер недоступен");
+                    }
+                });
+            } catch (IOException | JSONException error) {
+                runOnUiThread(() -> toast("Не удалось начать вход через ММИС"));
+            }
+        });
+    }
+
+    private void finishMmisSignIn() {
+        mmisWorker.execute(() -> {
+            try {
+                if (mmisAccount.complete()) runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed() && isStartPage(web.getUrl()))
+                        web.evaluateJavascript("globalThis.diaryMmisSignedIn?.()", null);
+                });
+            } catch (IOException | JSONException ignored) {
+                // A later return to Diary can retry while the confirmation is still valid.
+            }
+        });
     }
 
     private static String mimeType(String file) {

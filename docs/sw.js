@@ -1,5 +1,5 @@
 const prefix = "diary-shell-";
-const cacheName = prefix + "1.1.0-grades-on-sign-in";
+const cacheName = prefix + "1.1.1-apk-account";
 const shell = [
   "./index.html",
   "./app.js",

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createServer as httpsServer } from "node:https";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { createDiaryServer } from "../server/mmis.mjs";
 
 const publicOrigin = "https://diary.example.test";
@@ -25,7 +26,7 @@ async function listen(server, scheme) {
 }
 
 function provider(name) {
-  const codes = new Set(["student-a", "student-b"]);
+  const codes = new Set(["student-a", "student-b", "student-android"]);
   return httpsServer(upstreamOptions, (req, res) => {
     const url = new URL(req.url, "https://provider.test");
     if (url.pathname === "/api/auth/OAuth/Token") {
@@ -355,4 +356,52 @@ test("OAuth state is single-use, providers and student data are isolated, logout
   );
   assert.equal((await call("/api/mmis/csv", firstCookie)).status, 401);
   assert.equal((await call("/api/mmis/csv", secondCookie)).status, 200);
+});
+
+test("the Android login belongs to the APK flow and the confirmation can be redeemed only once", async () => {
+  const proof = randomBytes(32).toString("hex");
+  const challenge = createHash("sha256").update(proof).digest("hex");
+  const prepare = await call("/auth/mmis/apk/prepare?provider=first", "", {
+    method: "POST",
+    headers: { "X-Diary-Challenge": challenge },
+  });
+  assert.equal(prepare.status, 200);
+  const { launch } = await prepare.json();
+  const start = () => call("/auth/mmis/apk/start?launch=" + launch);
+  const handoff = await start();
+  assert.equal(handoff.status, 303);
+  assert.equal((await start()).status, 400);
+  const authorization = new URL(handoff.headers.get("location"));
+  const { searchParams } = new URL(authorization.hash.slice(1), authorization.origin);
+  assert.equal(searchParams.get("redirect_uri"), publicOrigin + "/auth/mmis/callback");
+  assert.equal(authorization.href.includes(challenge), false);
+  const cookie = handoff.headers.getSetCookie()[0].split(";")[0];
+  const redeem = (verifier) => call("/auth/mmis/apk/redeem", "", {
+    method: "POST",
+    headers: { "X-Diary-Verifier": verifier },
+  });
+  assert.equal((await redeem(proof)).status, 404);
+  const callback = await call("/auth/mmis/callback?" + new URLSearchParams({
+    state: searchParams.get("state"),
+    code: "student-android",
+  }), cookie);
+  assert.equal(callback.status, 200);
+  assert.equal(callback.headers.getSetCookie().some((line) => line.startsWith("__Host-diary-session=")), false);
+  const html = await callback.text();
+  assert.match(html, /io\.github\.lolososka\.diary:\/\/mmis\/return/);
+  assert.doesNotMatch(html, /student-android|fixture-token/);
+  assert.equal((await redeem("0".repeat(64))).status, 404);
+  const response = await redeem(proof);
+  assert.equal(response.status, 200);
+  const credentials = await response.json();
+  assert.deepEqual(Object.keys(credentials), ["session"]);
+  assert.match(credentials.session, /^[a-f0-9]{64}$/);
+  assert.equal((await redeem(proof)).status, 404);
+  assert.equal((await call("/api/mmis/grades", "__Host-diary-session=" + credentials.session)).status, 401);
+  const headers = { Authorization: "Diary " + credentials.session };
+  const grades = await call("/api/mmis/grades", "", { headers });
+  assert.equal(grades.status, 200);
+  assert.equal((await grades.json()).subjects[0].marks[0].value, 2);
+  assert.equal((await call("/auth/mmis/logout", "", { method: "POST", headers })).status, 204);
+  assert.equal((await call("/api/mmis/grades", "", { headers })).status, 401);
 });
