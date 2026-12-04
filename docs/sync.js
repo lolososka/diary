@@ -39,6 +39,10 @@ export async function fetchCsv(address, token, signal) {
     cache: "no-store",
     referrerPolicy: "no-referrer",
   });
+  return readCsvResponse(response, signal);
+}
+
+export async function readCsvResponse(response, signal) {
   if (response.status === 401 || response.status === 403)
     throw new Error("Источник отклонил запрос. Проверь доступ и токен.");
   if (!response.ok)

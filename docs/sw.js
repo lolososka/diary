@@ -1,9 +1,10 @@
 const prefix = "diary-shell-";
-const cacheName = prefix + "1.0.1-account-link";
+const cacheName = prefix + "1.1.12-web";
 const shell = [
   "./index.html",
   "./app.js",
   "./sync.js",
+  "./grades.js",
   "./college-groups.js",
   "./style.css",
   "./manifest.webmanifest",
@@ -28,7 +29,8 @@ self.addEventListener("install", (event) => {
             (path) => new Request(new URL(path, scope), { cache: "reload" }),
           ),
         ),
-      ),
+      )
+      .then(() => self.skipWaiting()),
   );
 });
 
