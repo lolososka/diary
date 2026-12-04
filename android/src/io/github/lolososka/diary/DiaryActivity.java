@@ -58,6 +58,7 @@ public final class DiaryActivity extends Activity {
         enableGlassSystemBars();
         web = new WebView(this);
         web.setBackgroundColor(background);
+        web.setVerticalScrollBarEnabled(false);
         web.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets edges = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());

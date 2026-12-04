@@ -322,7 +322,7 @@ p {
   top: 5px;
   bottom: 5px;
   left: 5px;
-  width: calc((100% - 10px) / 3);
+  width: calc((100% - 10px) / 4);
   background: var(--grade);
   border: 1px solid var(--line);
   border-radius: 23px;
@@ -330,6 +330,7 @@ p {
 }
 .nav button {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -975,6 +976,169 @@ textarea {
 .nav button:active {
   transform: none;
 }
+
+html, body, .screen, #modal {
+  scrollbar-width: none;
+}
+
+html::-webkit-scrollbar, body::-webkit-scrollbar,
+.screen::-webkit-scrollbar, #modal::-webkit-scrollbar {
+  display: none;
+}
+
+.header-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  z-index: 3;
+}
+
+.header-actions:has(#flame-message:not(:empty)) {
+  z-index: 6;
+}
+
+.flame {
+  --fire-base: #fa6f3a;
+  --fire-tip: #ffce75;
+  --fire-core: #fff3c4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 46px;
+  min-height: 46px;
+  padding: 0 7px;
+  border-radius: 24px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 720;
+}
+
+.flame[data-tier="idle"], .flame[data-tier="paused"] {
+  --fire-base: #737984;
+  --fire-tip: #acb1bc;
+  --fire-core: #d7dbe0;
+}
+.flame[data-tier="rose"] {
+  --fire-base: #ec436c;
+  --fire-tip: #ffabbb;
+  --fire-core: #fff0c8;
+}
+.flame[data-tier="violet"] {
+  --fire-base: #9861e8;
+  --fire-tip: #f0adff;
+  --fire-core: #f5e1ff;
+}
+.flame[data-tier="aurora"] {
+  --fire-base: #5582ff;
+  --fire-tip: #80ffe2;
+  --fire-core: #ddfff6;
+}
+
+.flame svg {
+  width: 20px;
+  height: 22px;
+  overflow: visible;
+  transform-origin: 50% 84%;
+  fill: none;
+  stroke: none;
+}
+
+.flame-base { stop-color: var(--fire-base); }
+.flame-tip { stop-color: var(--fire-tip); }
+.flame-body { fill: url(#flame-colors); }
+.flame-core { fill: var(--fire-core); }
+
+#flame-message {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: max-content;
+  max-width: min(220px, 72vw);
+  padding: 7px 10px;
+  border-radius: 13px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 15px #00000020;
+  color: var(--fg);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+#flame-message:empty { display: none; }
+
+.schedule-kinds {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 17px;
+  margin-bottom: 12px;
+}
+
+.schedule-kinds button {
+  padding: 10px 1px;
+  min-height: 42px;
+  border-radius: 13px;
+  font-size: clamp(11px, 3.2vw, 14px);
+  color: var(--muted);
+}
+
+.schedule-kinds button[aria-pressed="true"] {
+  color: var(--fg);
+  background: var(--grade);
+}
+
+#search-status:empty { display: none; }
+.add-local-group { margin: 8px 0 0; }
+.back-to-own { margin-top: 12px; }
+[data-view="search"] h1 { font-size: clamp(23px, 6vw, 30px); }
+
+.profile-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.profile-metric {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  padding: 12px 14px;
+  border-radius: 17px;
+}
+
+.profile-metric:first-child { grid-column: 1 / -1; }
+.profile-metric dt { color: var(--muted); font-size: 13px; }
+.profile-metric dd {
+  margin: 0;
+  font-size: 25px;
+  font-weight: 740;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+.profile-metric:first-child dd { font-size: 36px; }
+.metric-note { display: block; margin-top: 4px; font-size: 10px; font-weight: 550; }
+.profile-grades { margin-top: 20px; }
+.profile-grades .bar { margin-bottom: 8px; }
+
+.profile-grade {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 48px;
+  margin-bottom: 6px;
+  padding: 8px 12px;
+  border-radius: 14px;
+}
+
+.profile-grade > span:first-child { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.profile-grade strong { font-size: 13px; }
+.profile-grade .grade { flex-shrink: 0; }
 
 .nav.glass {
   --dock-tint: #22222256;
