@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { normalizeGrades } from "../docs/grades.js";
 import { reportMmisReachability } from "./mmis-probe.mjs";
+import { fetchStudentJournal } from "./mmis-journal.mjs";
 import {
   accessExpiresAt, browserSessionCodec, readCookie, REMEMBER_TTL, validFingerprint, validMmisToken,
 } from "./browser-session.mjs";
@@ -348,6 +349,17 @@ async function renewBrowserToken(session, previousToken) {
   return session.refreshing;
 }
 
+async function fetchForSession(session, destination, accept) {
+  const previous = session.token;
+  const expired = session.accessExpiresAt && session.accessExpiresAt <= Date.now() && session.refreshToken;
+  if (expired && !await renewBrowserToken(session, previous)) return new Response(null, { status: 401 });
+  const token = session.token;
+  const response = await fetchUpstream(destination, accept, token);
+  if (expired || response.status !== 401 || !await renewBrowserToken(session, token)) return response;
+  await response.body?.cancel();
+  return fetchUpstream(destination, accept, session.token);
+}
+
 export function createDiaryServer(settings) {
   const cfg = configFor(settings);
   const callback = new URL(callbackPath, cfg.publicOrigin).href;
@@ -380,6 +392,12 @@ export function createDiaryServer(settings) {
     if (!entries) return null;
     const seconds = Math.max(0, Math.ceil((session.expiresAt - Date.now()) / 1000));
     return entries.map(([name, value]) => cookie(name, value, value ? seconds : 0));
+  }
+  function writeNewSessionCookies(req, res, id, session) {
+    if (!session.remembered) return;
+    const cookieSession = remembered.open(id, req);
+    if (cookieSession?.token !== session.token || cookieSession?.refreshToken !== session.refreshToken)
+      res.setHeader("Set-Cookie", rememberedCookies(id, session) || clearRemembered());
   }
 
   return createServer(async (req, res) => {
@@ -656,6 +674,7 @@ export function createDiaryServer(settings) {
             csv: Boolean(session.provider.csv),
             grades: session.provider.mode === "password" || Boolean(session.provider.grades),
             schedule: session.provider.mode === "password",
+            journal: session.provider.mode === "password",
           });
         const providers = [...cfg.providers.values()].map(
           ({ id: providerId, name }) => ({ id: providerId, name }),
@@ -684,6 +703,41 @@ export function createDiaryServer(settings) {
         return reply(res, 204, "");
       }
 
+      if (pathname === "/api/mmis/journal" && method === "GET") {
+        const session = getSession(req, id, Boolean(apkId));
+        if (!session) return reply(res, 401, "Войди через ММИС.");
+        if (session.provider.mode !== "password") return reply(res, 503, "Журнал не подключён.");
+        const isActive = () => sessions.get(id) === session && session.expiresAt > Date.now();
+        const getJson = async (path) => {
+          if (!isActive()) throw new Error("Session ended");
+          const response = await fetchForSession(session, new URL(path, session.provider.origin), "application/json");
+          if (response.status !== 200 || !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") || "")) {
+            await response.body?.cancel();
+            throw Object.assign(new Error("MMIS journal unavailable"), { status: response.status });
+          }
+          const result = JSON.parse((await boundedBody(response, MAX_EXPORT)).toString("utf8"));
+          if (result?.state !== 1 || !result.data) throw new Error("MMIS journal not available");
+          return result.data;
+        };
+        session.journalPending ??= fetchStudentJournal(session.subjectId, getJson, isActive)
+          .finally(() => { delete session.journalPending; });
+        let journal;
+        try {
+          journal = await session.journalPending;
+        } catch (error) {
+          if (error.status !== 401) throw error;
+          if (isActive()) {
+            removeSession(id, session);
+            if (!apkId) res.setHeader("Set-Cookie", clearBrowserSession());
+          }
+          return reply(res, 401, "Сеанс ММИС истёк. Войди снова.");
+        }
+        if (!isActive()) return reply(res, 401, "Сеанс завершён.");
+        writeNewSessionCookies(req, res, id, session);
+        res.setHeader("X-Diary-Account", session.scope);
+        return json(res, 200, journal);
+      }
+
       if (
         (pathname === "/api/mmis/csv" || pathname === "/api/mmis/grades" || pathname === "/api/mmis/schedule") &&
         method === "GET"
@@ -706,20 +760,7 @@ export function createDiaryServer(settings) {
           ? /^application\/json(?:\s*;|$)/i
           : /^text\/csv(?:\s*;|$)/i;
         if (!destination) return reply(res, 503, "Выгрузка ещё не подключена.");
-        const previousToken = session.token;
-        const originalCookies = session.remembered ? remembered.open(id, req) : null;
-        const attemptedRenewal = session.accessExpiresAt && session.accessExpiresAt <= Date.now() && session.refreshToken;
-        if (attemptedRenewal && !await renewBrowserToken(session, previousToken)) {
-          removeSession(id, session);
-          res.setHeader("Set-Cookie", clearBrowserSession());
-          return reply(res, 401, "Сеанс ММИС истёк. Войди снова.");
-        }
-        const requestToken = session.token;
-        let response = await fetchUpstream(destination, format, requestToken);
-        if (!attemptedRenewal && response.status === 401 && await renewBrowserToken(session, requestToken)) {
-          await response.body?.cancel();
-          response = await fetchUpstream(destination, format, session.token);
-        }
+        const response = await fetchForSession(session, destination, format);
         if (response.status === 401 || response.status === 403) {
           removeSession(id, session);
           if (!apkId) res.setHeader("Set-Cookie", clearBrowserSession());
@@ -733,11 +774,7 @@ export function createDiaryServer(settings) {
         const body = await boundedBody(response, MAX_EXPORT);
         if (sessions.get(id) !== session)
           return reply(res, 401, "Сеанс завершён.");
-        if (session.remembered && (originalCookies?.token !== session.token ||
-            originalCookies?.refreshToken !== session.refreshToken)) {
-          const persistent = rememberedCookies(id, session);
-          res.setHeader("Set-Cookie", persistent || clearRemembered());
-        }
+        writeNewSessionCookies(req, res, id, session);
         if (schedule) {
           const result = mmisSchedule(JSON.parse(body.toString("utf8")));
           res.setHeader("X-Diary-Account", session.scope);
