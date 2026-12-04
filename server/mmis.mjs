@@ -22,6 +22,7 @@ const files = new Map([
   ["/app.js", "text/javascript; charset=utf-8"],
   ["/sync.js", "text/javascript; charset=utf-8"],
   ["/grades.js", "text/javascript; charset=utf-8"],
+  ["/college-groups.js", "text/javascript; charset=utf-8"],
   ["/style.css", "text/css; charset=utf-8"],
   ["/sw.js", "text/javascript; charset=utf-8"],
   ["/manifest.webmanifest", "application/manifest+json"],
@@ -187,9 +188,20 @@ function htmlEscape(value) {
 
 function passwordPage(res, state, provider, notice = "", otp = false) {
   res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-  return reply(res, 200, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Вход в ММИС · Diary</title><style>body{font:16px system-ui;max-width:28rem;margin:3rem auto;padding:0 1rem;line-height:1.5}label{display:block;margin:1rem 0}input{display:block;width:100%;box-sizing:border-box;padding:.7rem;font:inherit}button{padding:.8rem 1.2rem;font:inherit}</style>
-<h1>Вход в ММИС · ${htmlEscape(provider.name)}</h1>
+  return reply(res, 200, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#101010">
+<title>Вход в ММИС · Diary</title><style>
+:root{color-scheme:dark;background:#101010;color:#f4f4f4;font:16px system-ui}
+body{max-width:28rem;padding:clamp(1rem,6vw,2rem);margin:clamp(1.5rem,10vh,5rem) auto;line-height:1.5}
+main{background:#1b1b1b;border:1px solid #343434;border-radius:22px;padding:clamp(1rem,6vw,1.8rem)}
+h1{font-size:clamp(1.4rem,5vw,1.85rem);line-height:1.2;margin:.2rem 0 .7rem}
+p{color:#b4b4b4;font-size:.88rem;margin:.5rem 0 1rem}
+[role=alert]{color:#ff9797}
+label{display:block;margin:1rem 0}
+input{display:block;width:100%;box-sizing:border-box;margin-top:.35rem;padding:.7rem;font:inherit;border:1px solid #464646;border-radius:10px;background:#101010}
+button{width:100%;padding:.75rem;border:0;border-radius:12px;background:#f4f4f4;color:#101010;font:600 1rem system-ui;cursor:pointer}
+a{display:inline-block;margin-top:1rem;color:#c6d6ef}
+input:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid #9aceff;outline-offset:3px}
+</style><main><h1>Вход в ММИС</h1><p>${htmlEscape(provider.name)}</p>
 <p>Пароль передаётся от Diary к Render по HTTPS, затем от Render к ММИС по HTTP.</p>
 ${notice ? `<p role="alert">${htmlEscape(notice)}</p>` : ""}
 <form method="post" action="/auth/mmis/password" autocomplete="on">
@@ -197,7 +209,7 @@ ${notice ? `<p role="alert">${htmlEscape(notice)}</p>` : ""}
 <label>Логин<input name="username" type="text" autocomplete="username" required maxlength="200"></label>
 <label>Пароль<input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
 ${otp ? '<label>Код подтверждения<input name="otp" inputmode="numeric" autocomplete="one-time-code" required maxlength="20"></label>' : ""}
-<button type="submit">Войти</button></form></html>`, "text/html; charset=utf-8");
+<button type="submit">Войти</button></form><a href="/">Назад в Diary</a></main></html>`, "text/html; charset=utf-8");
 }
 
 async function boundedRequest(req, limit) {
@@ -259,6 +271,35 @@ async function boundedBody(response, limit) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, size);
+}
+
+function mmisSchedule(result) {
+  const rows = result?.data?.rasp;
+  if (result?.state !== 1 || result.data.isCyclicalSchedule || !Array.isArray(rows) || rows.length > 3000)
+    throw new Error("MMIS did not return a dated schedule.");
+  const field = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
+  let group = field(result.data.info?.group?.name, 40);
+  const lessons = [];
+  for (const row of rows) {
+    if (!row || row.элементГрафика) continue;
+    group ||= field(row.группа, 40);
+    const date = field(row.дата, 10);
+    const number = Number(row.номерЗанятия);
+    const name = field(row.дисциплина, 100);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isInteger(number) || number < 1 || number > 12 || !name)
+      continue;
+    const timestamp = new Date(date + "T00:00:00.000Z");
+    if (!Number.isFinite(+timestamp) || timestamp.toISOString().slice(0, 10) !== date) continue;
+    lessons.push({
+      date, number, name,
+      teacher: field(row.фиоПреподавателя, 100) || field(row.преподаватель, 100),
+      room: field(row.аудитория, 40),
+      start: field(row.начало, 5),
+      end: field(row.конец, 5),
+      replacement: row.замена === true,
+    });
+  }
+  return { group, lessons };
 }
 
 async function fetchUpstream(address, accept, accessToken) {
@@ -541,6 +582,7 @@ export function createDiaryServer(settings) {
             name: session.provider.name,
             csv: Boolean(session.provider.csv),
             grades: session.provider.mode === "password" || Boolean(session.provider.grades),
+            schedule: session.provider.mode === "password",
           });
         const providers = [...cfg.providers.values()].map(
           ({ id: providerId, name }) => ({ id: providerId, name }),
@@ -561,20 +603,24 @@ export function createDiaryServer(settings) {
       }
 
       if (
-        (pathname === "/api/mmis/csv" || pathname === "/api/mmis/grades") &&
+        (pathname === "/api/mmis/csv" || pathname === "/api/mmis/grades" || pathname === "/api/mmis/schedule") &&
         method === "GET"
       ) {
         const session = activeRecord(sessions, id);
         if (!session || session.apk !== Boolean(apkId))
           return reply(res, 401, "Войди через MMIS.");
         const grades = pathname.endsWith("/grades");
-        const destination = grades
+        const schedule = pathname.endsWith("/schedule");
+        const destination = schedule
+          ? session.provider.mode === "password" && new URL(
+            "/api/Rasp?idStudent=" + (-session.subjectId), session.provider.origin)
+          : grades
           ? session.provider.mode === "password"
             ? new URL("/api/EducationalActivity/ZachBook?studentID=null", session.provider.origin)
             : session.provider.grades
           : session.provider.csv;
-        const format = grades ? "application/json" : "text/csv";
-        const contentType = grades
+        const format = grades || schedule ? "application/json" : "text/csv";
+        const contentType = grades || schedule
           ? /^application\/json(?:\s*;|$)/i
           : /^text\/csv(?:\s*;|$)/i;
         if (!destination) return reply(res, 503, "Выгрузка ещё не подключена.");
@@ -596,6 +642,11 @@ export function createDiaryServer(settings) {
         const body = await boundedBody(response, MAX_EXPORT);
         if (sessions.get(id) !== session)
           return reply(res, 401, "Сеанс завершён.");
+        if (schedule) {
+          const result = mmisSchedule(JSON.parse(body.toString("utf8")));
+          res.setHeader("X-Diary-Account", session.scope);
+          return json(res, 200, result);
+        }
         if (grades) {
           const result = JSON.parse(body.toString("utf8"));
           if (session.provider.mode === "password") {
