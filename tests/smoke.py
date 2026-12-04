@@ -368,6 +368,16 @@ class Smoke(unittest.TestCase):
             "href", "https://github.com/lolososka/diary/releases/latest/download/Diary.apk")
         expect(page.get_by_role("button", name="Добавить на экран домой")).to_have_count(0)
 
+    def test_native_settings_can_request_an_update(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+        context.add_init_script("window.DiaryAndroid = { checkForUpdates() { window.updateRequested = true; } };")
+        page = context.new_page()
+        page.goto(self.origin + "/docs/")
+        page.get_by_role("button", name="Настройки", exact=True).click()
+        page.get_by_role("button", name="Проверить обновления", exact=True).click()
+        self.assertTrue(page.evaluate("window.updateRequested"))
+
     def test_web_profile_opens_a_restored_android_journal(self):
         page = self.page
         page.get_by_role("button", name="Профиль", exact=True).click()

@@ -6,7 +6,7 @@ const MMIS_ANDROID =
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.15";
+const VERSION = "1.1.16";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -722,6 +722,8 @@ function renderSettings() {
     ${link("https://mmis.ru/programs/mmis", "ММИС Университет")}
     <h2 class="section">Данные на устройстве</h2>
     ${action("calendar", "Резервная копия", "backup")}
+    ${typeof globalThis.DiaryAndroid?.checkForUpdates === "function" ?
+      action("sync", "Проверить обновления", "checkForUpdates") : ""}
     <div class="setting">${icon("info")}<span>Diary</span><small class="muted">${VERSION}</small></div>`;
 }
 
@@ -2394,6 +2396,9 @@ document.addEventListener("click", (e) => {
       break;
     case "installWeb":
       installWebApp();
+      break;
+    case "checkForUpdates":
+      globalThis.DiaryAndroid?.checkForUpdates?.();
       break;
     case "importedGrades":
       mmisGradesDialog(true);

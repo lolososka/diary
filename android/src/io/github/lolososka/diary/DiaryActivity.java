@@ -45,6 +45,7 @@ public final class DiaryActivity extends Activity {
     private static final int SAVE_FILE = 2;
     private WebView web;
     private MmisAccount mmisAccount;
+    private DiaryUpdates updates;
     private AlertDialog mmisDialog;
     private final ExecutorService mmisWorker = Executors.newSingleThreadExecutor();
     private ValueCallback<Uri[]> chooser;
@@ -54,6 +55,7 @@ public final class DiaryActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         mmisAccount = new MmisAccount(this);
+        updates = new DiaryUpdates(this);
         int background = Color.rgb(16, 16, 16);
         enableGlassSystemBars();
         web = new WebView(this);
@@ -180,12 +182,19 @@ public final class DiaryActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        updates.resume();
         if (web != null && isStartPage(web.getUrl()))
             web.evaluateJavascript("globalThis.diaryMmisResume?.()", null);
     }
 
+    @Override protected void onPause() {
+        updates.pause();
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
         if (mmisDialog != null) mmisDialog.dismiss();
+        updates.close();
         mmisWorker.shutdownNow();
         super.onDestroy();
     }
@@ -316,6 +325,12 @@ public final class DiaryActivity extends Activity {
     }
 
     public final class DiaryBridge {
+        @JavascriptInterface public void checkForUpdates() {
+            runOnUiThread(() -> {
+                if (isStartPage(web.getUrl()) && !isDestroyed() && !isFinishing()) updates.check(true);
+            });
+        }
+
         @JavascriptInterface public void setLightSystemBars(boolean light) {
             runOnUiThread(() -> {
                 if (!isStartPage(web.getUrl()) || isDestroyed()) return;
@@ -381,6 +396,10 @@ public final class DiaryActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
         super.onActivityResult(requestCode, resultCode, result);
+        if (requestCode == DiaryUpdates.INSTALL_ACCESS) {
+            updates.accessReturned();
+            return;
+        }
         Uri uri = resultCode == RESULT_OK && result != null ? result.getData() : null;
         if (requestCode == PICK_FILE && chooser != null) {
             ValueCallback<Uri[]> callback = chooser;
