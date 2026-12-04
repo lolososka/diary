@@ -47,7 +47,6 @@ final class MmisAccount {
     private static final String JOURNAL = "/api/Journals/Journal?journalID=";
     private static final String CATALOG = "/api/mmis/catalog/";
     private static final String VIEW_SCHEDULE = "/api/mmis/view/";
-    private static final String PUBLIC_DATES = "/api/mmis/public-dates/";
     private static final ZoneId SCHOOL_ZONE = ZoneId.of("Europe/Moscow");
     private static final String SCHOOL = "Егорьевский АТК";
     private static final String KEY_ALIAS = "diary-mmis-direct";
@@ -111,7 +110,6 @@ final class MmisAccount {
             || "/api/mmis/grades".equals(path) || "/api/mmis/schedule".equals(path)
             || "/api/mmis/journal".equals(path)
             || path.matches(CATALOG + "(group|teacher|room)")
-            || path.matches(PUBLIC_DATES + "[1-9][0-9]{0,9}")
             || path.matches(VIEW_SCHEDULE + "(group|teacher|prepod|room)/-?[1-9][0-9]{0,9}"))
             || "POST".equals(method) && "/auth/mmis/logout".equals(path);
     }
@@ -119,8 +117,6 @@ final class MmisAccount {
     WebResourceResponse relay(String path) {
         try {
             if (path.startsWith(CATALOG)) return catalog(path.substring(CATALOG.length()));
-            if (path.startsWith(PUBLIC_DATES))
-                return publicDates(Integer.parseInt(path.substring(PUBLIC_DATES.length())));
             Session session = session();
             if (path.startsWith(VIEW_SCHEDULE)) {
                 if (session == null || session.token == null) return response(401, null, null);
@@ -141,7 +137,7 @@ final class MmisAccount {
                 case "/api/mmis/grades":
                     if (session == null || session.token == null) return response(401, null, null);
                     Reply grades = request(GRADES, null, session.token);
-                    if (grades.status == 401 || grades.status == 403) {
+                    if (grades.status == 401) {
                         clearSession(session, true);
                         return response(401, null, null);
                     }
@@ -179,19 +175,6 @@ final class MmisAccount {
             Log.w("DiaryMmis", "MMIS request failed: " + error.getClass().getSimpleName());
             return response(502, null, null);
         }
-    }
-
-    private WebResourceResponse publicDates(int groupId) throws IOException, JSONException {
-        Reply reply = request("/api/GetRaspDates?idGroup=" + groupId, null, null);
-        JSONArray dates = data(reply.body).optJSONArray("dates");
-        if (reply.status != 200 || reply.body.optInt("state") != 1 || dates == null || dates.length() > 730)
-            return response(502, null, null);
-        JSONArray result = new JSONArray();
-        for (int i = 0; i < dates.length(); i++) {
-            String date = dates.optString(i);
-            if (date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) result.put(date);
-        }
-        return response(200, new JSONObject().put("dates", result), null);
     }
 
     private static String schoolYear(LocalDate today) {
@@ -413,11 +396,12 @@ final class MmisAccount {
         if (rows.length() > 2000) throw new JSONException("Too many marks");
         Map<String, JSONArray> bySubject = new LinkedHashMap<>();
         for (int i = 0; i < rows.length(); i++) {
-            JSONObject row = rows.getJSONObject(i);
-            Object value = row.opt("markNumber");
-            if (!(value instanceof Number)) continue;
-            int mark = ((Number) value).intValue();
-            if (mark == 0 || mark != ((Number) value).doubleValue()) continue;
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            int mark = row.optInt("markNumber");
+            String label = field(row, "mark", 40);
+            boolean numeric = mark >= 2 && mark <= 5 && row.optDouble("markNumber") == mark;
+            if (!numeric && (label.isEmpty() || label.matches("[-–—0]+"))) continue;
             String subject = field(row, "dis", 160);
             if (subject.isEmpty()) continue;
             JSONArray marks = bySubject.get(subject);
@@ -426,12 +410,20 @@ final class MmisAccount {
                 marks = new JSONArray();
                 bySubject.put(subject, marks);
             }
-            String date = field(row, "date", 10);
-            boolean numeric = mark >= 2 && mark <= 5;
+            Object date = JSONObject.NULL;
+            String rawDate = field(row, "date", 40);
+            try {
+                if (rawDate.matches("\\d{2}\\.\\d{2}\\.\\d{4}"))
+                    date = LocalDate.parse(rawDate, GRADE_DATE).toString();
+                else if (rawDate.matches("\\d{4}-\\d{2}-\\d{2}(?:[T ].*)?"))
+                    date = LocalDate.parse(rawDate.substring(0, 10)).toString();
+            } catch (java.time.format.DateTimeParseException ignored) {
+                // Keep the mark when MMIS sends a missing or invalid date.
+            }
             marks.put(new JSONObject()
                 .put("value", numeric ? mark : JSONObject.NULL)
-                .put("label", numeric ? "" : field(row, "mark", 40))
-                .put("date", date.isEmpty() ? JSONObject.NULL : LocalDate.parse(date, GRADE_DATE).toString())
+                .put("label", numeric ? "" : label)
+                .put("date", date)
                 .put("kind", field(row, "controlForm", 80))
                 .put("teacher", field(row, "teacherName", 160)));
         }
