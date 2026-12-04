@@ -324,7 +324,7 @@ class Smoke(unittest.TestCase):
     def test_web_catalog_and_local_schedule_search_work_offline(self):
         page = self.page
         expect(page.get_by_role("link", name="Войти в ММИС")).to_have_attribute(
-            "href", "https://diary-mmis.onrender.com/?mmis=account")
+            "href", "https://diary-mmis.onrender.com/")
         page.evaluate("navigator.serviceWorker.ready")
         page.wait_for_function("Boolean(navigator.serviceWorker.controller)")
         self.context.set_offline(True)
@@ -493,6 +493,42 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_role("button", name="Весь журнал")).to_have_count(0)
         page.get_by_role("button", name="Все оценки").click()
         expect(page.get_by_role("dialog", name="Оценки ММИС")).to_be_visible()
+
+    def test_hosted_browser_asks_for_login_only_when_signed_out(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+        connected = False
+
+        def inject_account_page(route):
+            original = route.fetch()
+            body = original.text().replace("<head>", '<head><meta name="diary-mmis-account" content="hosted">')
+            route.fulfill(response=original, body=body)
+
+        def session(route):
+            route.fulfill(json={"connected": True, "scope": "a" * 64, "grades": False}
+                if connected else {"connected": False, "providers": [{"id": "eatk", "name": "ЕАТК"}]})
+
+        context.route(self.origin + "/docs/**", inject_account_page)
+        context.route("**/api/mmis/session", session)
+        page = context.new_page()
+        page.goto(self.origin + "/docs/")
+        entry = page.get_by_role("dialog", name="Вход в Diary")
+        expect(entry).to_be_visible()
+        expect(entry.get_by_role("link", name="Войти в ММИС")).to_have_attribute("href", "/auth/mmis/start?provider=eatk")
+        entry.get_by_role("button", name="Продолжить без аккаунта").click()
+        expect(page.get_by_role("heading", name="Поиск расписания")).to_be_visible()
+        with page.expect_response("**/api/mmis/session"):
+            page.reload()
+        expect(entry).to_be_hidden()
+
+        connected = True
+        page.close()
+        reopened = context.new_page()
+        with reopened.expect_response("**/api/mmis/session"):
+            reopened.goto(self.origin + "/docs/?mmis=account")
+        expect(reopened).to_have_url(self.origin + "/docs/")
+        expect(reopened.get_by_role("heading", name="Дневник")).to_be_visible()
+        expect(reopened.locator("#modal")).to_be_hidden()
 
     def test_android_schedule_counts_and_links_only_unambiguous_marks(self):
         context = self.browser.new_context(service_workers="block")
