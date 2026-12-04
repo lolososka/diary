@@ -263,7 +263,7 @@ test("Render can start before MMIS is configured, with the login endpoints close
 
 test("OAuth state is single-use, providers and student data are isolated, logout removes only its session", async () => {
   const html = await (await call("/")).text();
-  assert.match(html, /name="diary-mmis-account" content="enabled"/);
+  assert.match(html, /name="diary-mmis-account" content="hosted"/);
   assert.doesNotMatch(html, /fixture-secret/);
   const unconnected = await (await call("/api/mmis/session")).json();
   assert.equal(unconnected.connected, false);
