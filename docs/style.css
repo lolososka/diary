@@ -949,13 +949,73 @@ textarea {
 }
 
 [data-view="schedule"] .week-panel .week {
+  --week-gap: clamp(4px, 1vw, 9px);
+  --lens-tint: #ffffff19;
+  --lens-grab: #c6d6ef42;
+  --lens-edge: #ffffff42;
+  --lens-grab-edge: #f0f7ff99;
+  position: relative;
+  isolation: isolate;
+  gap: var(--week-gap);
   margin-block: 8px;
+  touch-action: pan-y;
+  user-select: none;
 }
 
 [data-view="schedule"] .week-panel .day {
+  position: relative;
+  z-index: 1;
   gap: 3px;
   padding-block: 7px;
+  touch-action: pan-y;
 }
+
+.week .day:active { transform: none; }
+.week .day.active {
+  color: var(--fg);
+  background: transparent;
+  outline: none;
+}
+.week .day.short { color: #b8d2f3; background: #527aaf41; }
+.week .day.off { color: #b1ddbf; background: #588d6340; }
+.week .day.four { color: #e8d69c; background: #c3a04d29; }
+.week .day.four small { color: inherit; }
+.week .day.listed .pair-count { color: var(--blue); }
+.light .week .day.short { color: #365b89; background: #88aade37; }
+.light .week .day.off { color: #366648; background: #83b89439; }
+.light .week .day.four { color: #766020; background: #eed67b45; }
+.week-panel .weeklegend span:last-child i { background: #d3b961; }
+
+.light [data-view="schedule"] .week-panel .week {
+  --lens-tint: #ffffffa9;
+  --lens-grab: #e4efffd0;
+  --lens-edge: #ffffffed;
+  --lens-grab-edge: #fff;
+}
+.week .pill {
+  inset: 0 auto 0 0;
+  width: calc((100% - 6 * var(--week-gap)) / 7);
+  z-index: 0;
+  border-radius: 16px;
+}
+
+.flame[hidden] { display: none; }
+
+.entry-intro {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.entry-intro > svg { width: 30px; height: 30px; }
+.entry-actions { display: grid; gap: 8px; }
+#guest-groups {
+  max-height: min(45dvh, 23rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+#guest-groups::-webkit-scrollbar { display: none; }
 
 .nav {
   bottom: calc(12px + var(--inset-bottom));
@@ -1182,7 +1242,7 @@ html::-webkit-scrollbar, body::-webkit-scrollbar,
   text-shadow: 0 1px 6px var(--bg);
 }
 
-.nav .pill {
+:is(.nav, .week) .pill {
   --pill-stretch: 1;
   --pill-lift: 1;
   background: radial-gradient(ellipse at var(--pill-sheen, 50%) 0, #ffffff31, transparent 66%), var(--lens-tint);
@@ -1224,7 +1284,7 @@ html::-webkit-scrollbar, body::-webkit-scrollbar,
   display: none;
 }
 
-.no-glass .nav .pill {
+.no-glass :is(.nav, .week) .pill {
   background: var(--grade);
   backdrop-filter: none;
   box-shadow: none;

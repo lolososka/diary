@@ -47,6 +47,7 @@ final class MmisAccount {
     private static final String JOURNAL = "/api/Journals/Journal?journalID=";
     private static final String CATALOG = "/api/mmis/catalog/";
     private static final String VIEW_SCHEDULE = "/api/mmis/view/";
+    private static final String PUBLIC_DATES = "/api/mmis/public-dates/";
     private static final ZoneId SCHOOL_ZONE = ZoneId.of("Europe/Moscow");
     private static final String SCHOOL = "Егорьевский АТК";
     private static final String KEY_ALIAS = "diary-mmis-direct";
@@ -110,14 +111,17 @@ final class MmisAccount {
             || "/api/mmis/grades".equals(path) || "/api/mmis/schedule".equals(path)
             || "/api/mmis/journal".equals(path)
             || path.matches(CATALOG + "(group|teacher|room)")
+            || path.matches(PUBLIC_DATES + "[1-9][0-9]{0,9}")
             || path.matches(VIEW_SCHEDULE + "(group|teacher|prepod|room)/-?[1-9][0-9]{0,9}"))
             || "POST".equals(method) && "/auth/mmis/logout".equals(path);
     }
 
     WebResourceResponse relay(String path) {
         try {
-            Session session = session();
             if (path.startsWith(CATALOG)) return catalog(path.substring(CATALOG.length()));
+            if (path.startsWith(PUBLIC_DATES))
+                return publicDates(Integer.parseInt(path.substring(PUBLIC_DATES.length())));
+            Session session = session();
             if (path.startsWith(VIEW_SCHEDULE)) {
                 if (session == null || session.token == null) return response(401, null, null);
                 return viewSchedule(session, path.substring(VIEW_SCHEDULE.length()));
@@ -175,6 +179,19 @@ final class MmisAccount {
             Log.w("DiaryMmis", "MMIS request failed: " + error.getClass().getSimpleName());
             return response(502, null, null);
         }
+    }
+
+    private WebResourceResponse publicDates(int groupId) throws IOException, JSONException {
+        Reply reply = request("/api/GetRaspDates?idGroup=" + groupId, null, null);
+        JSONArray dates = data(reply.body).optJSONArray("dates");
+        if (reply.status != 200 || reply.body.optInt("state") != 1 || dates == null || dates.length() > 730)
+            return response(502, null, null);
+        JSONArray result = new JSONArray();
+        for (int i = 0; i < dates.length(); i++) {
+            String date = dates.optString(i);
+            if (date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) result.put(date);
+        }
+        return response(200, new JSONObject().put("dates", result), null);
     }
 
     private static String schoolYear(LocalDate today) {

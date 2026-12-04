@@ -4,7 +4,7 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
-const VERSION = "1.1.10";
+const VERSION = "1.1.11";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const mmisGroupId = "mmis-eatk";
@@ -12,13 +12,20 @@ const hasMmisAccount = Boolean(
   globalThis.DiaryAndroid || document.querySelector('meta[name="diary-mmis-account"]'),
 );
 const localKey = "diary.v1";
+const guestKey = "diary.guest.v1";
+const guestGroupKey = "diary.guest.group";
 let storageKey = localKey;
+let guestMode = false;
+let guestGroup;
+let guestDates;
+let guestDatesRequest;
 let currentMmisSession;
 let pendingMmisGrades;
 let pendingMmisSchedule;
 let pendingMmisJournal;
 const automaticRefreshAt = new Map();
 let refreshFrame = 0;
+let pendingCalendarRender = false;
 const changedMmisData = new Set();
 
 const $ = (s) => document.querySelector(s),
@@ -77,11 +84,33 @@ const daykey = (d) =>
     x.setDate(x.getDate() + n);
     return x;
   },
+  mondayFor = (d) => add(d, -((d.getDay() + 6) % 7)),
   cap = (s) => s.charAt(0).toUpperCase() + s.slice(1),
   group = () =>
     store.groups.find((g) => g.id === store.group) || store.groups[0],
   key = () => group().id + "@" + daykey(date);
 let storageError = false;
+function readGuestGroup() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(guestGroupKey));
+    if (Number.isSafeInteger(saved?.id) && saved.id > 0 && typeof saved.name === "string" &&
+        Array.isArray(saved.dates) && saved.dates.length <= 730)
+      return { id: saved.id, name: saved.name.slice(0, 40), dates: saved.dates.filter(isDayKey) };
+  } catch {
+    // Guest mode can be used without storage.
+  }
+  return null;
+}
+
+function isDayKey(day) {
+  return typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+    daykey(new Date(day + "T12:00:00")) === day;
+}
+
+function guestPublicGroup() {
+  return guestMode && guestGroup && store.group === "public-" + guestGroup.id;
+}
+
 function readStore() {
   storageError = false;
   try {
@@ -93,6 +122,8 @@ function readStore() {
   }
   return structuredClone(initial);
 }
+guestGroup = readGuestGroup();
+guestDates = new Set(guestGroup?.dates);
 store = readStore();
 
 function save(next = store) {
@@ -139,10 +170,13 @@ function visibleLessons(list) {
 }
 function dayState(d) {
   const list = dayLessons(d);
-  if (list === null) return { cls: "", label: "расписание неизвестно", count: null };
+  if (list === null) {
+    const listed = guestPublicGroup() && guestDates.has(daykey(d));
+    return { cls: listed ? "listed" : "", label: listed ? "учебная дата ММИС" : "расписание неизвестно", count: null };
+  }
   const n = list.filter((l) => !l.free).length;
   return {
-    cls: n === 0 ? "off" : n <= 2 ? "short" : "",
+    cls: n === 0 ? "off" : n <= 2 ? "short" : n === 4 ? "four" : "",
     count: n,
     label:
       n === 0
@@ -221,6 +255,10 @@ function renderTabs() {
 }
 
 function renderCurrentScreen() {
+  if (tab === "schedule" && main.querySelector(".week.nav-held")) {
+    pendingCalendarRender = true;
+    return;
+  }
   if (tab === "search") {
     if ($("#schedule-search")) renderScheduleResults();
     else renderScheduleSearch();
@@ -246,14 +284,14 @@ function updateMmisScreen(section) {
       renderCurrentScreen();
   });
 }
-function renderSchedule() {
-  const monday = add(date, -((date.getDay() + 6) % 7)),
+function renderSchedule(keepWeek = false) {
+  const monday = mondayFor(date),
     ls = lessons();
   const isHome = tab === "home";
   const browsing = !isHome && viewedSchedule;
   if (browsing) browsing.date = date;
   const isMmisGroup = !browsing && group().id === mmisGroupId;
-  const journal = isMmisGroup ? journalForDay(daykey(date), ls) : new Map();
+  const journal = !guestMode && isMmisGroup ? journalForDay(daykey(date), ls) : new Map();
   const heading =
     daykey(date) === daykey(today())
       ? "Сегодня"
@@ -273,7 +311,7 @@ function renderSchedule() {
         <button data-action="prev" aria-label="Предыдущая неделя">${icon("left")}</button>
         <p class="week-range" aria-live="polite">${esc(range)}</p>
         <button data-action="next" aria-label="Следующая неделя">${icon("right")}</button>
-      </div><div class="week">`;
+      </div><div class="week" data-week="${daykey(monday)}"><div class="pill" aria-hidden="true"></div>`;
     for (let i = 0; i < 7; i++) {
       let d = add(monday, i),
         status = dayState(d);
@@ -281,13 +319,17 @@ function renderSchedule() {
       html += `<button class="day ${status.cls} ${selected ? "active" : ""} ${daykey(d) === daykey(today()) ? "today" : ""}" data-date="${daykey(d)}" aria-pressed="${selected}" aria-label="${esc(fmt(d, { weekday: "long", day: "numeric", month: "long" }))}, ${status.label}"><small>${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][i]}</small>${d.getDate()}<small class="pair-count" aria-hidden="true">${status.count ?? "·"}</small></button>`;
     }
     html +=
-      '</div><div class="weeklegend"><span><i></i>Нет пар</span><span><i></i>1–2 пары</span></div>';
+      '</div><div class="weeklegend"><span><i></i>Нет пар</span><span><i></i>1–2 пары</span><span><i></i>4 пары</span></div>';
   }
-  html += `</section>${browsing ? '<button class="secondary compact back-to-own" data-action="ownSchedule">Моё расписание</button>' : ""}<section class="agenda" aria-labelledby="day-heading"><div class="bar agenda-head"><h2 id="day-heading">${esc(heading)}</h2>${!browsing && !isHome && ls.some((l) => !l.free) ? '<span class="muted">Оценки</span>' : ""}</div>`;
+  html += `</section>${browsing ? '<button class="secondary compact back-to-own" data-action="ownSchedule">Моё расписание</button>' : ""}<div class="schedule-content">`;
+  const contentStart = html.length;
+  html += `<section class="agenda" aria-labelledby="day-heading"><div class="bar agenda-head"><h2 id="day-heading">${esc(heading)}</h2>${!guestMode && !browsing && !isHome && ls.some((l) => !l.free) ? '<span class="muted">Оценки</span>' : ""}</div>`;
   if (!ls.some((l) => !l.free))
     html +=
       dayLessons(date) === null
-        ? `<div class="empty">${icon("calendar")}<p>Расписание не добавлено</p><p class="note">Можно внести пары вручную или отметить день свободным.</p><button class="secondary" data-action="markFree">Нет пар</button></div>`
+        ? guestPublicGroup()
+          ? `<div class="empty">${icon("calendar")}<p>${guestDates.has(daykey(date)) ? "Учебная дата ММИС" : "Пары не загружены"}</p><p class="note">Для просмотра пар войди в ММИС или импортируй расписание.</p><div class="actions"><button class="primary" data-action="mmisDirectLogin">Войти в ММИС</button><button class="secondary" data-action="importData">Импорт CSV</button></div></div>`
+          : `<div class="empty">${icon("calendar")}<p>Расписание не добавлено</p><p class="note">Можно внести пары вручную или отметить день свободным.</p><button class="secondary" data-action="markFree">Нет пар</button></div>`
         : `<div class="empty">${icon("coffee")}<p>Нет пар</p></div>`;
   const entries = browsing ? ls.map((lesson) => ({ lesson })) : visibleLessons(ls);
   entries.forEach(({ lesson: l, index }, i) => {
@@ -303,7 +345,7 @@ function renderSchedule() {
     const details = isHome
       ? `${time || room ? `<span class="lesson-meta">${time}${room}</span>` : ""}${teacher}`
       : `${time ? `<span class="teacher">${time}</span>` : ""}${teacher}${room}${browsing && l.group ? `<span class="teacher">${esc(l.group)}</span>` : ""}`;
-    html += `<${tag} class="lesson ${l.free ? "free" : ""}" ${editable ? `data-lesson="${index}"` : ""}><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
+    html += `<${tag} class="lesson ${l.free ? "free" : ""}" ${editable ? `data-lesson="${index}"` : ""}><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing || guestMode ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
   });
   const source =
     browsing || (isMmisGroup && dayLessons(date) !== null && !Object.hasOwn(store.days, key()))
@@ -314,13 +356,39 @@ function renderSchedule() {
           ? "Источник · CSV"
           : "";
   html += `${isMmisGroup || browsing ? "" : `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>`}${source && (!isHome || !isMmisGroup) ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
-  if (tab === "home" && (currentMmisSession?.grades || store.mmisGrades))
+  if (!guestMode && tab === "home" && (currentMmisSession?.grades || store.mmisGrades))
     html += `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>${directMmis ? "Зачётная книжка" : "Оценки ММИС"}</span>${icon("right")}</button>`;
-  if (tab === "home" && (currentMmisSession?.schedule || store.mmisJournal))
+  if (!guestMode && tab === "home" && (currentMmisSession?.schedule || store.mmisJournal))
     html += `<button class="setting setting-action" data-action="mmisJournal">${icon("book")}<span>Журнал занятий</span>${icon("right")}</button>`;
-  if (tab === "home" && store.importedGrades)
+  if (!guestMode && tab === "home" && store.importedGrades)
     html += `<button class="setting setting-action" data-action="importedGrades">${icon("book")}<span>Импортированные оценки</span>${icon("right")}</button>`;
-  main.innerHTML = html;
+  const week = keepWeek ? main.querySelector(".week") : null;
+  if (week?.dataset.week === daykey(monday)) {
+    main.querySelector(".schedule-content").innerHTML = html.slice(contentStart);
+    selectWeekPill(week);
+  } else {
+    main.innerHTML = html + "</div>";
+    const newWeek = main.querySelector(".week");
+    if (newWeek) {
+      selectWeekPill(newWeek);
+      installPillDrag(newWeek, [...newWeek.querySelectorAll(".day")], (button) => selectScheduleDay(button.dataset.date));
+    }
+  }
+}
+
+function selectScheduleDay(day) {
+  date = new Date(day + "T12:00:00");
+  renderSchedule(true);
+}
+
+function selectWeekPill(week) {
+  const buttons = [...week.querySelectorAll(".day")];
+  const index = buttons.findIndex((button) => button.dataset.date === daykey(date));
+  buttons.forEach((button, i) => {
+    button.classList.toggle("active", i === index);
+    button.setAttribute("aria-pressed", i === index ? "true" : "false");
+  });
+  week.querySelector(".pill").style.setProperty("--pill-stop", `calc(${index} * (100% + var(--week-gap)))`);
 }
 function renderScheduleSearch() {
   const kinds = Object.entries(scheduleKinds).map(([id, name]) =>
@@ -371,7 +439,7 @@ function renderScheduleResults() {
     list.insertAdjacentHTML("beforeend", '<button class="secondary" data-action="retryCatalog">Повторить</button>');
     return;
   }
-  const ownName = own.find((g) => g.id === mmisGroupId)?.name;
+  const ownName = own.find((g) => g.id === mmisGroupId || g.id === "public-" + guestGroup?.id)?.name;
   const ownKey = ownName ? subjectKey(ownName) : null;
   const results = entry.items.filter((item) => matches(item.searchKey) && item.searchKey !== ownKey);
   if (!results.length && !own.length) status.textContent = "Ничего не найдено.";
@@ -402,6 +470,10 @@ async function loadScheduleCatalog(kind) {
 }
 
 async function openFoundSchedule(item) {
+  if (guestMode && item.source === "group" && item.id > 0) {
+    await selectGuestGroup(item);
+    return;
+  }
   openingSchedule?.abort();
   const controller = new AbortController();
   openingSchedule = controller;
@@ -472,6 +544,10 @@ const numberText = (value, digits = 1) =>
   value.toLocaleString("ru-RU", { maximumFractionDigits: digits });
 
 function renderProfile() {
+  if (guestMode) {
+    main.innerHTML = '<div class="empty"><p>Оценки, пропуски и огонёк доступны после входа.</p><button class="primary" data-action="mmisDirectLogin">Войти в ММИС</button></div>';
+    return;
+  }
   const journal = store.mmisJournal;
   const stats = attendanceStats(journal);
   const imported = !currentMmisSession?.connected && !journal ? store.importedGrades : null;
@@ -510,6 +586,8 @@ function renderProfile() {
 
 function renderFlame() {
   const button = $("#flame");
+  button.hidden = guestMode;
+  if (guestMode) return;
   const stats = attendanceStats(store.mmisJournal);
   const days = stats?.streak ?? 0;
   const tier = stats?.paused ? "paused" : !days ? "idle" : days <= 7 ? "warm" :
@@ -559,7 +637,7 @@ function renderSettings() {
     ${action("book", "Открыть приложение ММИС", "openMmis")}
     ${action("sync", "Синхронизация по HTTPS", "sync", store.syncUrl ? "" : "Источник не настроен")}
     ${action("calendar", "Импорт CSV", "importData")}
-    ${action("book", "Импорт оценок", "importGrades")}
+    ${guestMode ? "" : action("book", "Импорт оценок", "importGrades")}
     ${store.lastSync ? `<p class="note">Последняя синхронизация · ${esc(new Date(store.lastSync).toLocaleString("ru-RU"))}</p>` : ""}
     <h2 class="section">Интернет-источники</h2>
     ${link("https://mmis.ru/programs/mmis", "ММИС Университет")}
@@ -591,9 +669,10 @@ async function mmisSession() {
 function activateMmisSession(session) {
   if (session.connected && !/^[a-f0-9]{64}$/.test(session.scope || ""))
     throw new Error("Не удалось открыть хранилище аккаунта.");
+  guestMode = directMmis && !session.connected && Boolean(guestGroup);
   const nextKey = session.connected
     ? "diary.mmis.v1." + session.scope
-    : localKey;
+    : guestMode ? guestKey : localKey;
   const gradesChanged = session.grades !== currentMmisSession?.grades;
   const accountChanged = nextKey !== storageKey;
   if (accountChanged || (gradesChanged && !session.grades)) {
@@ -612,10 +691,100 @@ function activateMmisSession(session) {
     viewedSchedule = undefined;
     storageKey = nextKey;
     store = readStore();
+    if (guestMode && !store.groups.some((g) => g.id === "public-" + guestGroup.id))
+      saveGuestSelection();
   }
   if (gradesChanged || accountChanged) render();
   if (gradesChanged || accountChanged) refreshMmisData(session);
+  if (guestMode && accountChanged) loadGuestDates(guestGroup);
   return session;
+}
+
+function showEntryChoice() {
+  showModal(`<div class="entry-intro">${icon("book")}<h2>Вход в Diary</h2>
+    <p class="note">Войди через ММИС, чтобы увидеть свои оценки, пропуски и огонёк.</p></div>
+    <div class="entry-actions"><button class="primary" data-action="mmisDirectLogin">Войти в ММИС</button>
+    <button class="secondary" data-action="guestPicker">Продолжить без аккаунта</button></div>`);
+}
+
+async function showGuestPicker() {
+  showModal(`<h2>Выбери группу</h2><p class="note">В гостевом режиме доступны учебные даты группы.</p>
+    <input class="input" type="search" id="guest-query" aria-label="Поиск группы" placeholder="Название группы">
+    <p id="guest-status" class="note" role="status"></p><div id="guest-groups"></div>
+    <div class="actions"><button class="secondary" data-action="guestBack">Назад</button></div>`);
+  const input = $("#guest-query");
+  const list = $("#guest-groups");
+  const status = $("#guest-status");
+  status.textContent = "Загружаю группы…";
+  if (!scheduleCatalogs.get("group")?.items) await loadScheduleCatalog("group");
+  if (!input.isConnected || !modal.open) return;
+  const groups = scheduleCatalogs.get("group")?.items;
+  if (!groups) {
+    status.textContent = "ММИС не загрузил список групп.";
+    list.innerHTML = '<button class="secondary" data-action="guestPicker">Повторить</button>';
+    return;
+  }
+  const display = () => {
+    const query = subjectKey(input.value);
+    const matches = groups.filter((item) => item.id > 0 && item.searchKey.includes(query));
+    status.textContent = matches.length ? "" : "Группы не найдены.";
+    list.innerHTML = matches.map(({ id, name }) =>
+      `<button class="group-row" data-guest-group="${id}">${icon("users")}<span>${esc(name)}</span>${icon("right")}</button>`).join("");
+  };
+  input.oninput = display;
+  display();
+}
+
+function saveGuestSelection() {
+  const id = "public-" + guestGroup.id;
+  const next = { ...store, group: id, groups: [
+    ...store.groups.filter((item) => item.id !== id), { id, name: guestGroup.name },
+  ] };
+  if (save(next)) store = next;
+}
+
+function rememberGuestGroup() {
+  try { localStorage.setItem(guestGroupKey, JSON.stringify(guestGroup)); } catch {}
+}
+
+async function selectGuestGroup(item) {
+  if (currentMmisSession?.connected) {
+    const response = await fetch("/auth/mmis/logout", { method: "POST",
+      signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    if (!response?.ok) {
+      notify("Не удалось выйти из ММИС");
+      return;
+    }
+  }
+  const old = guestGroup;
+  guestGroup = { id: item.id, name: item.name.slice(0, 40), dates: old?.id === item.id ? old.dates : [] };
+  guestDates = new Set(guestGroup.dates);
+  rememberGuestGroup();
+  activateMmisSession({ connected: false });
+  if (store.group !== "public-" + item.id) saveGuestSelection();
+  if (modal.open) modal.close();
+  navigate("home");
+  loadGuestDates(guestGroup);
+}
+
+function loadGuestDates(selection) {
+  if (guestDatesRequest?.selection === selection) return guestDatesRequest.promise;
+  const promise = (async () => {
+    try {
+      const response = await fetch("/api/mmis/public-dates/" + selection.id, { signal: AbortSignal.timeout(10_000) });
+      if (!response.ok) return;
+      const { dates } = await response.json();
+      if (!guestMode || guestGroup !== selection || !Array.isArray(dates) || dates.length > 730) return;
+      selection.dates = dates.filter(isDayKey);
+      guestDates = new Set(selection.dates);
+      rememberGuestGroup();
+      if (tab === "home" || tab === "schedule") renderCurrentScreen();
+    } catch {} finally {
+      if (guestDatesRequest?.selection === selection) guestDatesRequest = undefined;
+    }
+  })();
+  guestDatesRequest = { selection, promise };
+  return promise;
 }
 
 function refreshMmisData(session) {
@@ -1058,7 +1227,11 @@ async function signOutMmis(status, button) {
     });
     if (!reply.ok) throw new Error();
     activateMmisSession({ connected: false });
-    if (status.isConnected && modal.open) mmisAccountDialog();
+    if (directMmis) {
+      navigate("home");
+      if (guestMode) modal.close();
+      else showEntryChoice();
+    } else if (status.isConnected && modal.open) mmisAccountDialog();
   } catch {
     status.textContent = "Не удалось завершить сеанс. Попробуй ещё раз.";
   } finally {
@@ -1807,103 +1980,112 @@ navButtons.forEach((button, index) => {
   const [glyph, label] = navItems[index];
   button.innerHTML = icon(glyph) + label;
 });
-let navGesture;
-let suppressNavClick = false;
+function installPillDrag(surface, buttons, select) {
+  const pill = surface.querySelector(".pill");
+  let gestureState;
+  let suppressClick = false;
 
-navGlass.addEventListener("pointerdown", (event) => {
-  if (!event.isPrimary || event.button !== 0 || !event.target.closest("[data-tab].active")) return;
-  const width = navPill.offsetWidth;
-  if (!width) return;
-  const selected = navButtons.findIndex((button) => button.dataset.tab === tab);
-  if (selected === -1) return;
-  navGesture = { id: event.pointerId, startX: event.clientX, startY: event.clientY,
-    width, selected, position: selected * width, dragging: false, frame: 0,
-    lastX: event.clientX, lastTime: event.timeStamp, velocity: 0 };
-  navGlass.classList.add("nav-held");
-});
-
-navGlass.addEventListener("pointermove", (event) => {
-  const gesture = navGesture;
-  if (!gesture || event.pointerId !== gesture.id) return;
-  const dx = event.clientX - gesture.startX;
-  if (!gesture.dragging) {
-    if (Math.abs(dx) < 8) return;
-    if (Math.abs(dx) < Math.abs(event.clientY - gesture.startY)) return;
-    gesture.dragging = true;
-    navGlass.setPointerCapture(event.pointerId);
-    navGlass.classList.add("nav-dragging");
-  }
-  const max = (navButtons.length - 1) * gesture.width;
-  const position = gesture.selected * gesture.width + dx;
-  const previous = gesture.position;
-  gesture.position = Math.max(0, Math.min(max, position));
-  const elapsed = Math.max(8, event.timeStamp - gesture.lastTime);
-  const velocity = (event.clientX - gesture.lastX) / elapsed;
-  gesture.velocity = 0.6 * gesture.velocity + 0.4 * velocity;
-  gesture.lastX = event.clientX;
-  gesture.lastTime = event.timeStamp;
-  const pull = Math.min(1, Math.abs(dx) / (gesture.width * 0.65));
-  const stretch = Math.min(0.33, 0.12 + pull * 0.11 + Math.abs(gesture.velocity) * 0.07);
-  const drift = Math.sign(gesture.velocity || dx) * (3 + 9 * stretch);
-  const overhang = (position - gesture.position) * 0.12;
-  gesture.drawAt = gesture.position + (previous !== gesture.position ? drift : 0)
-    + Math.max(-7, Math.min(7, overhang));
-  gesture.stretch = stretch;
-  gesture.sheen = dx > 0 ? "70%" : "30%";
-  if (gesture.frame) return;
-  gesture.frame = requestAnimationFrame(() => {
-    gesture.frame = 0;
-    navPill.style.setProperty("--pill-x", `${gesture.drawAt}px`);
-    navPill.style.setProperty("--pill-stretch", String(1 + gesture.stretch));
-    navPill.style.setProperty("--pill-lift", String(1.11 - gesture.stretch * 0.41));
-    if (gesture.sheen !== gesture.paintedSheen) {
-      gesture.paintedSheen = gesture.sheen;
-      navPill.style.setProperty("--pill-sheen", gesture.sheen);
-    }
-    const nearest = Math.round(gesture.position / gesture.width);
-    if (nearest !== gesture.nearest) {
-      navButtons[gesture.nearest]?.classList.remove("nav-near");
-      navButtons[nearest].classList.add("nav-near");
-      gesture.nearest = nearest;
-    }
+  surface.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary || event.button !== 0 || !event.target.closest("button.active")) return;
+    const width = buttons[1].offsetLeft - buttons[0].offsetLeft;
+    if (!width) return;
+    const selected = buttons.findIndex((button) => button.classList.contains("active"));
+    if (selected === -1) return;
+    gestureState = { id: event.pointerId, startX: event.clientX, startY: event.clientY,
+      width, selected, position: selected * width, dragging: false, frame: 0,
+      lastX: event.clientX, lastTime: event.timeStamp, velocity: 0 };
+    surface.classList.add("nav-held");
   });
-});
 
-function finishNavGesture(event, commit) {
-  const gesture = navGesture;
-  if (!gesture || event.pointerId !== gesture.id) return;
-  navGesture = undefined;
-  navGlass.classList.remove("nav-held", "nav-dragging");
-  navButtons[gesture.nearest]?.classList.remove("nav-near");
-  if (!gesture.dragging) return;
-  if (gesture.frame) cancelAnimationFrame(gesture.frame);
-  suppressNavClick = commit;
-  if (commit) {
-    const target = navButtons[Math.round(gesture.position / gesture.width)].dataset.tab;
-    if (target !== tab) navigate(target);
-    setTimeout(() => { suppressNavClick = false; }, 250);
-  }
-  requestAnimationFrame(() => {
-    if (navGesture?.dragging) return;
-    for (const property of ["--pill-x", "--pill-stretch", "--pill-lift", "--pill-sheen"])
-      navPill.style.removeProperty(property);
+  surface.addEventListener("pointermove", (event) => {
+    const gesture = gestureState;
+    if (!gesture || event.pointerId !== gesture.id) return;
+    const dx = event.clientX - gesture.startX;
+    if (!gesture.dragging) {
+      if (Math.abs(dx) < 8) return;
+      if (Math.abs(dx) < Math.abs(event.clientY - gesture.startY)) return;
+      gesture.dragging = true;
+      surface.setPointerCapture(event.pointerId);
+      surface.classList.add("nav-dragging");
+    }
+    const max = (buttons.length - 1) * gesture.width;
+    const position = gesture.selected * gesture.width + dx;
+    const previous = gesture.position;
+    gesture.position = Math.max(0, Math.min(max, position));
+    const elapsed = Math.max(8, event.timeStamp - gesture.lastTime);
+    const velocity = (event.clientX - gesture.lastX) / elapsed;
+    gesture.velocity = 0.6 * gesture.velocity + 0.4 * velocity;
+    gesture.lastX = event.clientX;
+    gesture.lastTime = event.timeStamp;
+    const pull = Math.min(1, Math.abs(dx) / (gesture.width * 0.65));
+    const stretch = Math.min(0.33, 0.12 + pull * 0.11 + Math.abs(gesture.velocity) * 0.07);
+    const drift = Math.sign(gesture.velocity || dx) * (3 + 9 * stretch);
+    const overhang = (position - gesture.position) * 0.12;
+    gesture.drawAt = gesture.position + (previous !== gesture.position ? drift : 0)
+      + Math.max(-7, Math.min(7, overhang));
+    gesture.stretch = stretch;
+    gesture.sheen = dx > 0 ? "70%" : "30%";
+    if (gesture.frame) return;
+    gesture.frame = requestAnimationFrame(() => {
+      gesture.frame = 0;
+      pill.style.setProperty("--pill-x", `${gesture.drawAt}px`);
+      pill.style.setProperty("--pill-stretch", String(1 + gesture.stretch));
+      pill.style.setProperty("--pill-lift", String(1.11 - gesture.stretch * 0.41));
+      if (gesture.sheen !== gesture.paintedSheen) {
+        gesture.paintedSheen = gesture.sheen;
+        pill.style.setProperty("--pill-sheen", gesture.sheen);
+      }
+      const nearest = Math.round(gesture.position / gesture.width);
+      if (nearest !== gesture.nearest) {
+        buttons[gesture.nearest]?.classList.remove("nav-near");
+        buttons[nearest].classList.add("nav-near");
+        gesture.nearest = nearest;
+      }
+    });
   });
+
+  function finishGesture(event, commit) {
+    const gesture = gestureState;
+    if (!gesture || event.pointerId !== gesture.id) return;
+    gestureState = undefined;
+    surface.classList.remove("nav-held", "nav-dragging");
+    buttons[gesture.nearest]?.classList.remove("nav-near");
+    if (pendingCalendarRender && surface.matches(".week")) {
+      pendingCalendarRender = false;
+      requestAnimationFrame(() => { if (tab === "schedule") renderCurrentScreen(); });
+    }
+    if (!gesture.dragging) return;
+    if (gesture.frame) cancelAnimationFrame(gesture.frame);
+    suppressClick = commit;
+    if (commit) {
+      const target = buttons[Math.round(gesture.position / gesture.width)];
+      if (!target.classList.contains("active")) select(target);
+      setTimeout(() => { suppressClick = false; }, 250);
+    }
+    requestAnimationFrame(() => {
+      if (gestureState?.dragging) return;
+      for (const property of ["--pill-x", "--pill-stretch", "--pill-lift", "--pill-sheen"])
+        pill.style.removeProperty(property);
+    });
+  }
+
+  surface.addEventListener("pointerup", (event) => finishGesture(event, true));
+  surface.addEventListener("pointercancel", (event) => finishGesture(event, false));
+  surface.addEventListener("lostpointercapture", (event) => {
+    if (event.target === surface) finishGesture(event, false);
+  });
+  surface.addEventListener("pointerleave", (event) => {
+    if (!gestureState?.dragging) finishGesture(event, false);
+  });
+  surface.addEventListener("click", (event) => {
+    if (!suppressClick || event.detail === 0) return;
+    suppressClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
 }
 
-navGlass.addEventListener("pointerup", (event) => finishNavGesture(event, true));
-navGlass.addEventListener("pointercancel", (event) => finishNavGesture(event, false));
-navGlass.addEventListener("lostpointercapture", (event) => {
-  if (event.target === navGlass) finishNavGesture(event, false);
-});
-navGlass.addEventListener("pointerleave", (event) => {
-  if (!navGesture?.dragging) finishNavGesture(event, false);
-});
-navGlass.addEventListener("click", (event) => {
-  if (!suppressNavClick || event.detail === 0) return;
-  suppressNavClick = false;
-  event.preventDefault();
-  event.stopPropagation();
-}, true);
+installPillDrag(navGlass, navButtons, (button) => navigate(button.dataset.tab));
 
 document.addEventListener("click", (e) => {
   let b = e.target.closest("button");
@@ -1923,8 +2105,12 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (d.date) {
-    date = new Date(d.date + "T12:00:00");
-    render();
+    selectScheduleDay(d.date);
+    return;
+  }
+  if (d.guestGroup) {
+    const item = scheduleCatalogs.get("group")?.items?.find((row) => row.id > 0 && String(row.id) === d.guestGroup);
+    if (item) selectGuestGroup(item);
     return;
   }
   if (d.group) {
@@ -1978,11 +2164,11 @@ document.addEventListener("click", (e) => {
       loadScheduleCatalog(searchKind);
       break;
     case "prev":
-      date = add(date, -7);
+      date = add(mondayFor(date), -7);
       render();
       break;
     case "next":
-      date = add(date, 7);
+      date = add(mondayFor(date), 7);
       render();
       break;
     case "today":
@@ -2017,6 +2203,13 @@ document.addEventListener("click", (e) => {
     case "mmisDirectLogin":
       if (directMmis) globalThis.DiaryAndroid.signInMmis();
       break;
+    case "guestPicker":
+      if (directMmis) showGuestPicker();
+      break;
+    case "guestBack":
+      if (guestMode) modal.close();
+      else showEntryChoice();
+      break;
     case "mmisGrades":
       if (hasMmisAccount) mmisGradesDialog();
       break;
@@ -2037,13 +2230,22 @@ document.addEventListener("click", (e) => {
 const diaryIntro = $("#diary-intro");
 let introTimer;
 let introExitTimer;
+let entryPending = false;
+
+function finishDiaryIntro() {
+  diaryIntro.hidden = true;
+  if (entryPending) {
+    entryPending = false;
+    showEntryChoice();
+  }
+}
 
 function dismissDiaryIntro() {
   if (!diaryIntro || diaryIntro.hidden) return false;
   clearTimeout(introTimer);
   if (!diaryIntro.classList.contains("intro-exiting")) {
     diaryIntro.classList.add("intro-exiting");
-    introExitTimer = setTimeout(() => { diaryIntro.hidden = true; }, 340);
+    introExitTimer = setTimeout(finishDiaryIntro, 340);
   }
   return true;
 }
@@ -2065,13 +2267,23 @@ function startDiaryIntro() {
     if (!diaryIntro.hidden && (event.key === "Escape" || event.key === "Tab")) {
       dismissDiaryIntro();
       clearTimeout(introExitTimer);
-      diaryIntro.hidden = true;
+      finishDiaryIntro();
     }
   });
 }
 
+const entryDialogOpen = () => Boolean(modal.open && modal.querySelector(".entry-intro, #guest-query"));
+modal.addEventListener("cancel", (event) => {
+  if (entryDialogOpen() && !guestMode) event.preventDefault();
+});
+
 globalThis.diaryBack = () => {
   if (dismissDiaryIntro()) return true;
+  if (entryDialogOpen() && !guestMode) {
+    if (!$("#guest-query")) return false;
+    showEntryChoice();
+    return true;
+  }
   if (modal.open) modal.close();
   else if (tab === "settings") navigate(last);
   else if (tab !== "home") navigate("home");
@@ -2079,10 +2291,16 @@ globalThis.diaryBack = () => {
   return true;
 };
 if (globalThis.DiaryAndroid) {
-  globalThis.diaryMmisSignedIn = () => {
+  globalThis.diaryMmisSignedIn = async () => {
     currentMmisSession = undefined;
-    navigate("settings");
-    mmisAccountDialog();
+    try {
+      const session = await mmisSession();
+      if (!session.connected || session.expired) throw new Error();
+      if (modal.open) modal.close();
+      navigate("home");
+    } catch {
+      notify("Не удалось открыть сеанс ММИС");
+    }
   };
   if (directMmis) globalThis.diaryMmisResume = () =>
     mmisSession().then(refreshMmisData).catch(() => {});
@@ -2096,7 +2314,16 @@ if (hasMmisAccount) {
     navigate("settings");
     mmisAccountDialog();
   } else {
-    mmisSession().catch(() => {});
+    if (directMmis) {
+      const chooseEntry = () => {
+        if (guestMode || modal.open) return;
+        if (!diaryIntro.hidden) entryPending = true;
+        else showEntryChoice();
+      };
+      mmisSession().then((session) => {
+        if (!session.connected || session.expired) chooseEntry();
+      }).catch(chooseEntry);
+    } else mmisSession().catch(() => {});
     if (entry === "cancelled") {
       history.replaceState(null, "", location.pathname);
       notify("Вход в MMIS отменён");
