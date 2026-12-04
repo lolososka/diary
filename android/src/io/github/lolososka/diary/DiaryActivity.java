@@ -5,11 +5,16 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -44,15 +49,25 @@ public final class DiaryActivity extends Activity {
     private final ExecutorService mmisWorker = Executors.newSingleThreadExecutor();
     private ValueCallback<Uri[]> chooser;
     private byte[] pendingBackup;
+    private int insetTop, insetBottom, insetLeft, insetRight;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         mmisAccount = new MmisAccount(this);
         int background = Color.rgb(16, 16, 16);
-        getWindow().setStatusBarColor(background);
-        getWindow().setNavigationBarColor(background);
+        enableGlassSystemBars();
         web = new WebView(this);
         web.setBackgroundColor(background);
+        web.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets edges = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                setInsets(edges.top, edges.bottom, edges.left, edges.right);
+            } else {
+                setInsets(insets.getStableInsetTop(), insets.getStableInsetBottom(),
+                    insets.getStableInsetLeft(), insets.getStableInsetRight());
+            }
+            return insets;
+        });
         setContentView(web);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -61,6 +76,10 @@ public final class DiaryActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         web.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView view, String url) {
+                if (isStartPage(url)) applyWebInsets();
+            }
+
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
                 if ("http".equals(url.getScheme()))
@@ -121,6 +140,41 @@ public final class DiaryActivity extends Activity {
         });
         web.addJavascriptInterface(new DiaryBridge(), "DiaryAndroid");
         web.loadUrl(START);
+        web.requestApplyInsets();
+    }
+
+    private void enableGlassSystemBars() {
+        Window window = getWindow();
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+        } else {
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+    }
+
+    private void setInsets(int top, int bottom, int left, int right) {
+        float density = getResources().getDisplayMetrics().density;
+        insetTop = (int) Math.ceil(top / density);
+        insetBottom = (int) Math.ceil(bottom / density);
+        insetLeft = (int) Math.ceil(left / density);
+        insetRight = (int) Math.ceil(right / density);
+        applyWebInsets();
+    }
+
+    private void applyWebInsets() {
+        if (!isStartPage(web.getUrl())) return;
+        web.evaluateJavascript("(()=>{const s=document.documentElement.style;"
+            + "s.setProperty('--android-top','" + insetTop + "px');"
+            + "s.setProperty('--android-bottom','" + insetBottom + "px');"
+            + "s.setProperty('--android-left','" + insetLeft + "px');"
+            + "s.setProperty('--android-right','" + insetRight + "px');})()", null);
     }
 
     @Override protected void onResume() {
@@ -260,6 +314,24 @@ public final class DiaryActivity extends Activity {
     }
 
     public final class DiaryBridge {
+        @JavascriptInterface public void setLightSystemBars(boolean light) {
+            runOnUiThread(() -> {
+                if (!isStartPage(web.getUrl()) || isDestroyed()) return;
+                Window window = getWindow();
+                if (Build.VERSION.SDK_INT >= 30) {
+                    WindowInsetsController controller = window.getInsetsController();
+                    int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    if (controller != null) controller.setSystemBarsAppearance(light ? flags : 0, flags);
+                } else {
+                    View decor = window.getDecorView();
+                    int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    int current = decor.getSystemUiVisibility();
+                    decor.setSystemUiVisibility(light ? current | flags : current & ~flags);
+                }
+            });
+        }
+
         @JavascriptInterface public void signInMmis() {
             runOnUiThread(() -> showMmisSignIn());
         }

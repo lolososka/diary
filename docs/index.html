@@ -22,6 +22,8 @@
     <script type="module" src="./app.js"></script>
   </head>
   <body>
+    <div class="system-glass system-glass-top" aria-hidden="true"></div>
+    <div class="system-glass system-glass-bottom" aria-hidden="true"></div>
     <a href="#main" class="skip">К содержанию</a>
     <div class="app">
       <header>
@@ -41,7 +43,7 @@
       <main id="main" class="screen" tabindex="-1"></main>
     </div>
     <nav class="nav glass" aria-label="Навигация">
-      <div class="pill" id="pill"></div>
+      <div class="pill" id="pill" aria-hidden="true"></div>
       <button data-tab="home"></button><button data-tab="schedule"></button
       ><button data-tab="groups"></button>
     </nav>

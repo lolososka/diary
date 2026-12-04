@@ -119,6 +119,19 @@ class Smoke(unittest.TestCase):
         expect(page.locator(".teacher").first).to_have_text("Иванова Елена Викторовна")
         self.assertTrue(page.evaluate("document.fonts.ready.then(() => document.fonts.check('700 14px Manrope', 'Дневник'))"))
 
+    def test_drag_glass_indicator_selects_tab(self):
+        page = self.page
+        home = page.get_by_role("button", name="Главная", exact=True).bounding_box()
+        groups = page.get_by_role("button", name="Группы", exact=True).bounding_box()
+        y = home["y"] + home["height"] / 2
+        page.mouse.move(home["x"] + home["width"] / 2, y)
+        page.mouse.down()
+        page.mouse.move(groups["x"] + groups["width"] / 2, y, steps=8)
+        expect(page.locator(".nav")).to_have_class("nav glass nav-held nav-dragging")
+        page.mouse.up()
+        expect(page.get_by_role("heading", name="Группы")).to_be_visible()
+        expect(page.get_by_role("button", name="Группы", exact=True)).to_have_attribute("aria-current", "page")
+
     def test_csv_and_backup(self):
         page = self.page
         self.settings()

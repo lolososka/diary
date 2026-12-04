@@ -4,7 +4,7 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
-const VERSION = "1.1.4";
+const VERSION = "1.1.6";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const mmisGroupId = "mmis-eatk";
 const hasMmisAccount = Boolean(
@@ -182,6 +182,7 @@ function appearance() {
   document.querySelector("meta[name=theme-color]").content = store.dark
     ? "#101010"
     : "#f4f4f4";
+  globalThis.DiaryAndroid?.setLightSystemBars?.(!store.dark);
 }
 function navigate(t) {
   if (t === "settings" && tab !== "settings") last = tab;
@@ -192,6 +193,8 @@ function navigate(t) {
 }
 function render() {
   appearance();
+  document.body.dataset.view = tab;
+  document.documentElement.classList.toggle("home-view", tab === "home");
   const titles = {
     home: "Дневник",
     schedule: "Расписание",
@@ -214,7 +217,7 @@ function render() {
     b.innerHTML = icon(ic) + label;
     b.classList.toggle("active", tab === id);
     b.setAttribute("aria-current", tab === id ? "page" : "false");
-    if (tab === id) $("#pill").style.transform = `translateX(${i * 100}%)`;
+    if (tab === id) $("#pill").style.setProperty("--pill-stop", `${i * 100}%`);
   });
   $("#pill").style.opacity = tab === "settings" ? "0" : "1";
   if (tab === "groups") renderGroups();
@@ -224,6 +227,7 @@ function render() {
 function renderSchedule() {
   const monday = add(date, -((date.getDay() + 6) % 7)),
     ls = lessons();
+  const isHome = tab === "home";
   const journal = group().id === mmisGroupId ? journalForDay(daykey(date), ls) : new Map();
   const heading =
     daykey(date) === daykey(today())
@@ -245,7 +249,7 @@ function renderSchedule() {
     html +=
       '</div><div class="weeklegend"><span><i></i>Нет пар</span><span><i></i>1–2 пары</span></div>';
   }
-  html += `</section><section class="agenda" aria-labelledby="day-heading"><div class="bar agenda-head"><h2 id="day-heading">${esc(heading)}</h2>${ls.some((l) => !l.free) ? '<span class="muted">Оценки</span>' : ""}</div>`;
+  html += `</section><section class="agenda" aria-labelledby="day-heading"><div class="bar agenda-head"><h2 id="day-heading">${esc(heading)}</h2>${!isHome && ls.some((l) => !l.free) ? '<span class="muted">Оценки</span>' : ""}</div>`;
   if (!ls.some((l) => !l.free))
     html +=
       dayLessons(date) === null
@@ -257,7 +261,13 @@ function renderSchedule() {
     const supplied = journalMarks.map((mark) => mark.label).join(" · ");
     const grade = l.grade && l.grade !== "—" ? l.grade : supplied || "—";
     const tag = index === undefined ? "div" : "button";
-    html += `<${tag} class="lesson ${l.free ? "free" : ""}" style="--i:${i}" ${index === undefined ? "" : `data-lesson="${index}"`}><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : `${l.start && l.end ? `<span class="teacher">${esc(l.start)}–${esc(l.end)}${l.replacement ? " · Замена" : ""}</span>` : ""}${l.teacher ? `<span class="teacher">${esc(l.teacher)}</span>` : ""}${l.room ? `<span class="room">${icon("door")}Кабинет ${esc(l.room)}</span>` : ""}`}</span>${l.free ? icon("coffee") : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
+    const time = l.start && l.end ? `<span>${esc(l.start)}–${esc(l.end)}${l.replacement ? " · Замена" : ""}</span>` : "";
+    const teacher = l.teacher ? `<span class="teacher">${esc(l.teacher)}</span>` : "";
+    const room = l.room ? `<span class="room">${icon("door")}${isHome ? "" : "Кабинет "}${esc(l.room)}</span>` : "";
+    const details = isHome
+      ? `${time || room ? `<span class="lesson-meta">${time}${room}</span>` : ""}${teacher}`
+      : `${time ? `<span class="teacher">${time}</span>` : ""}${teacher}${room}`;
+    html += `<${tag} class="lesson ${l.free ? "free" : ""}" style="--i:${i}" ${index === undefined ? "" : `data-lesson="${index}"`}><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
   });
   const source =
     group().id === mmisGroupId && dayLessons(date) !== null && !Object.hasOwn(store.days, key())
@@ -269,7 +279,7 @@ function renderSchedule() {
         : store.imports[key()]
           ? "Источник · CSV"
           : "";
-  html += `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>${source ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
+  html += `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>${source && (!isHome || group().id !== mmisGroupId) ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
   if (tab === "home" && (currentMmisSession?.grades || store.mmisGrades))
     html += `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>${directMmis ? "Зачётная книжка" : "Оценки ММИС"}</span>${icon("right")}</button>`;
   if (tab === "home" && (currentMmisSession?.schedule || store.mmisJournal))
@@ -377,7 +387,8 @@ function activateMmisSession(session) {
 function refreshMmisData(session) {
   if (session.grades) refreshMmisGrades(session).catch(() => {});
   if (session.schedule) refreshMmisSchedule(session).catch(() => {});
-  if (session.schedule && Date.now() - (Date.parse(store.mmisJournal?.at) || 0) > 15 * 60_000)
+  const journalAge = Date.now() - (Date.parse(store.mmisJournal?.at) || 0);
+  if (session.schedule && journalAge > (store.mmisJournal?.complete ? 15 : 1) * 60_000)
     refreshMmisJournal(session).catch(() => {});
 }
 
@@ -462,10 +473,10 @@ async function fetchMmisJournal(session, signal) {
 function mmisJournalDialog() {
   const session = currentMmisSession;
   showModal(`<h2>Журнал занятий</h2><p class="note" role="status" id="journal-status"></p>
-    <div id="journal-list"></div><div class="actions">
+    <div class="actions">
     <button class="secondary" data-action="close">Закрыть</button>
     ${session?.schedule ? '<button class="primary" id="journal-refresh">Обновить</button>' : ""}
-    </div>`);
+    </div><div id="journal-list"></div>`);
   const status = $("#journal-status"), list = $("#journal-list"), refresh = $("#journal-refresh");
   function display(journal) {
     const progress = journal?.loaded !== null && journal?.total !== null && journal?.loaded < journal?.total
@@ -1490,6 +1501,71 @@ function validateBackup(text) {
   }
   return clean;
 }
+
+const navGlass = $(".nav");
+const navPill = $("#pill");
+let navGesture;
+let suppressNavClick = false;
+
+navGlass.addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || event.button !== 0 || !event.target.closest("[data-tab].active")) return;
+  const width = navPill.getBoundingClientRect().width;
+  if (!width) return;
+  const buttons = [...navGlass.querySelectorAll("[data-tab]")];
+  const selected = buttons.findIndex((button) => button.dataset.tab === tab);
+  if (selected === -1) return;
+  navGesture = { id: event.pointerId, startX: event.clientX, startY: event.clientY,
+    width, buttons, selected, position: selected * width, dragging: false };
+  navGlass.classList.add("nav-held");
+});
+
+navGlass.addEventListener("pointermove", (event) => {
+  const gesture = navGesture;
+  if (!gesture || event.pointerId !== gesture.id) return;
+  const dx = event.clientX - gesture.startX;
+  if (!gesture.dragging) {
+    if (Math.abs(dx) < 8) return;
+    if (Math.abs(dx) < Math.abs(event.clientY - gesture.startY)) return;
+    gesture.dragging = true;
+    navGlass.setPointerCapture(event.pointerId);
+    navGlass.classList.add("nav-dragging");
+  }
+  const max = (gesture.buttons.length - 1) * gesture.width;
+  const position = gesture.selected * gesture.width + dx;
+  gesture.position = Math.max(0, Math.min(max, position));
+  navPill.style.setProperty("--pill-x", `${gesture.position}px`);
+  const nearest = Math.round(gesture.position / gesture.width);
+  gesture.buttons.forEach((button, index) => button.classList.toggle("nav-near", index === nearest));
+});
+
+function finishNavGesture(event, commit) {
+  const gesture = navGesture;
+  if (!gesture || event.pointerId !== gesture.id) return;
+  navGesture = undefined;
+  navGlass.classList.remove("nav-held", "nav-dragging");
+  gesture.buttons.forEach((button) => button.classList.remove("nav-near"));
+  if (!gesture.dragging) return;
+  suppressNavClick = commit;
+  if (commit) {
+    const target = gesture.buttons[Math.round(gesture.position / gesture.width)].dataset.tab;
+    if (target !== tab) navigate(target);
+    setTimeout(() => { suppressNavClick = false; }, 250);
+  }
+  requestAnimationFrame(() => navPill.style.removeProperty("--pill-x"));
+}
+
+navGlass.addEventListener("pointerup", (event) => finishNavGesture(event, true));
+navGlass.addEventListener("pointercancel", (event) => finishNavGesture(event, false));
+navGlass.addEventListener("lostpointercapture", (event) => finishNavGesture(event, false));
+navGlass.addEventListener("pointerleave", (event) => {
+  if (!navGesture?.dragging) finishNavGesture(event, false);
+});
+navGlass.addEventListener("click", (event) => {
+  if (!suppressNavClick || event.detail === 0) return;
+  suppressNavClick = false;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
 
 document.addEventListener("click", (e) => {
   let b = e.target.closest("button");

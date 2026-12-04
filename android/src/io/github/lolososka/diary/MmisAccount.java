@@ -201,6 +201,8 @@ final class MmisAccount {
             try {
                 Reply reply = request(JOURNAL + journalId, null, session.token);
                 if (reply.status != 200 || reply.body.optInt("state") != 1) {
+                    Log.w("DiaryMmis", "One journal is unavailable (HTTP " + reply.status
+                        + ", state " + reply.body.optInt("state") + ")");
                     complete = false;
                     unavailable++;
                     continue;
@@ -208,6 +210,7 @@ final class MmisAccount {
                 appendJournalMarks(data(reply.body), id, marks);
                 loaded++;
             } catch (IOException | JSONException | RuntimeException error) {
+                Log.w("DiaryMmis", "One journal failed to load: " + error.getClass().getSimpleName());
                 complete = false;
                 unavailable++;
             }
