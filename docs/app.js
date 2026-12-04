@@ -6,12 +6,13 @@ const MMIS_ANDROID =
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.14";
+const VERSION = "1.1.15";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
+const androidBrowser = browserApp && /Android/i.test(navigator.userAgent);
+const apkDownload = "https://github.com/lolososka/diary/releases/latest/download/Diary.apk";
 const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-let installPrompt;
 const mmisGroupId = "mmis-eatk";
 const mmisAccountMeta = document.querySelector('meta[name="diary-mmis-account"]');
 const hostedMmis = mmisAccountMeta?.content === "hosted";
@@ -30,6 +31,7 @@ let currentMmisSession;
 let pendingMmisGrades;
 let pendingMmisSchedule;
 let pendingMmisJournal;
+const canReadJournal = (session = currentMmisSession) => Boolean(session?.journal || (directMmis && session?.schedule));
 const automaticRefreshAt = new Map();
 let refreshFrame = 0;
 let pendingCalendarRender = false;
@@ -241,6 +243,7 @@ function navigate(t) {
 }
 function render() {
   appearance();
+  document.documentElement.classList.toggle("web-client", browserApp);
   if (document.body.dataset.view !== tab) renderTabs();
   renderFlame();
   renderCurrentScreen();
@@ -370,11 +373,7 @@ function renderSchedule(keepWeek = false) {
       : `${time ? `<span class="teacher">${time}</span>` : ""}${teacher}${room}${browsing && l.group ? `<span class="teacher">${esc(l.group)}</span>` : ""}`;
     html += `<${tag} class="lesson ${l.free ? "free" : ""}" ${editable ? `data-lesson="${index}"` : ""}><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing || guestMode ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
   });
-  const source = browsing
-    ? "Источник · " + browsing.source
-    : isMmisGroup && dayLessons(date) !== null && !Object.hasOwn(store.days, key())
-      ? "Источник · Расписание ММИС"
-      : store.syncedDays[key()]
+  const source = browsing ? "" : store.syncedDays[key()]
         ? "Источник · MMIS"
         : store.imports[key()]
           ? "Источник · CSV"
@@ -382,7 +381,7 @@ function renderSchedule(keepWeek = false) {
   html += `${isMmisGroup || browsing ? "" : `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>`}${source && (!isHome || !isMmisGroup) ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
   if (!guestMode && tab === "home" && (currentMmisSession?.grades || store.mmisGrades))
     html += `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>${directMmis ? "Зачётная книжка" : "Оценки ММИС"}</span>${icon("right")}</button>`;
-  if (!guestMode && tab === "home" && ((directMmis && currentMmisSession?.schedule) || store.mmisJournal))
+  if (!guestMode && tab === "home" && (canReadJournal() || store.mmisJournal))
     html += `<button class="setting setting-action" data-action="mmisJournal">${icon("book")}<span>Журнал занятий</span>${icon("right")}</button>`;
   if (!guestMode && tab === "home" && store.importedGrades)
     html += `<button class="setting setting-action" data-action="importedGrades">${icon("book")}<span>Импортированные оценки</span>${icon("right")}</button>`;
@@ -623,8 +622,9 @@ function renderProfile() {
   }
   const journal = store.mmisJournal;
   const stats = attendanceStats(journal);
+  const journalAvailable = canReadJournal();
   const imported = !currentMmisSession?.connected && !journal && store.importedGrades;
-  const gradebook = !journal && (!directMmis || !currentMmisSession?.connected) && (store.mmisGrades || imported);
+  const gradebook = !journal && !journalAvailable && (store.mmisGrades || imported);
   const marks = journal?.marks.filter((mark) => !mark.attendance) ??
     gradebook?.subjects?.flatMap(({ subject, marks }) => marks.map((mark) => ({ ...mark, subject })))
       .sort((a, b) => (b.date || "").localeCompare(a.date || "")) ?? [];
@@ -646,15 +646,15 @@ function renderProfile() {
       <div class="bar"><h2 id="profile-grades-title">Текущие оценки</h2>
       ${journal ? '<button class="secondary compact" data-action="mmisJournal">Весь журнал</button>' :
         gradebook ? `<button class="secondary compact" data-action="${gradebook === imported ? "importedGrades" : "mmisGrades"}">Все оценки</button>` : ""}</div>
-      ${marks.length ? marks.slice(0, 10).map((mark) => `<div class="profile-grade glass"><span>
+      ${marks.length ? '<div class="profile-grade-list">' + marks.slice(0, 10).map((mark) => `<div class="profile-grade glass"><span>
         <strong>${esc(mark.subject)}</strong>
         ${mark.date ? `<small class="muted">${esc(fmt(new Date(mark.date + "T12:00:00"), { day: "numeric", month: "short" }))}</small>` : ""}</span>
-        <span class="grade ${mark.value === 2 ? "red" : ""}">${esc(mark.label || mark.value)}</span></div>`).join("") :
-        `<p class="note">${journal ? "В журнале пока нет оценок." : directMmis && currentMmisSession?.schedule ?
-          "Журнал занятий ещё загружается." : hostedMmis && currentMmisSession?.connected ?
+        <span class="grade ${mark.value === 2 ? "red" : ""}">${esc(mark.label || mark.value)}</span></div>`).join("") + "</div>" :
+        `<p class="note">${journal ? "В журнале пока нет оценок." : journalAvailable ?
+          "Оценки и посещаемость появятся после загрузки журнала." : hostedMmis && currentMmisSession?.connected ?
           "Загружаю оценки ММИС…" : hasMmisAccount ? "Подключи ММИС, чтобы загрузить журнал." :
           "Добавь оценки из файла или восстанови копию Diary."}</p>
-        ${directMmis && currentMmisSession?.schedule ? '<button class="secondary" data-action="mmisJournal">Журнал занятий</button>' :
+        ${journalAvailable ? '<button class="secondary" data-action="mmisJournal">Журнал занятий</button>' :
           hasMmisAccount ? '<button class="secondary" data-action="mmisAccount">Аккаунт ММИС</button>' :
           `<div class="actions">${browserApp ? webLoginLink() : ""}<button class="secondary" data-action="importGrades">Импорт оценок</button><button class="secondary" data-action="backup">Резервная копия</button></div>`}`}
     </section>`;
@@ -711,7 +711,8 @@ function renderSettings() {
     <h2 class="section">Данные MMIS</h2>
     ${hasMmisAccount ? action("users", "Аккаунт MMIS", "mmisAccount") :
       browserApp ? link(MMIS_WEB_LOGIN, "Аккаунт ММИС") : ""}
-    ${browserApp && !standalone() ? action("plus", "Добавить на экран домой", "installWeb") : ""}
+    ${androidBrowser ? `<a class="setting setting-action" href="${apkDownload}">${icon("down")}<span>Скачать APK для Android</span>${icon("external")}</a>` :
+      browserApp && !standalone() ? action("plus", "Добавить на экран домой", "installWeb") : ""}
     ${action("book", "Открыть приложение ММИС", "openMmis")}
     ${action("sync", "Синхронизация по HTTPS", "sync", store.syncUrl ? "" : "Источник не настроен")}
     ${action("calendar", "Импорт CSV", "importData")}
@@ -735,27 +736,21 @@ function openMmis() {
     <div class="actions"><button type="button" class="secondary" data-action="close">Закрыть</button></div>`);
 }
 
-async function installWebApp() {
-  if (installPrompt) {
-    const prompt = installPrompt;
-    installPrompt = undefined;
-    try { await prompt.prompt(); return; } catch {}
-  }
+function installWebApp() {
+  const fromEntry = modal.open && Boolean(modal.querySelector(".hosted-entry"));
+  const instruction = hostedMmis
+    ? 'Открой Diary в Safari. Нажми «Поделиться», выбери «На экран Домой» и включи «Открывать как веб-приложение», если этот пункт есть.'
+    : 'Открой версию Diary со входом в Safari. Затем нажми «Поделиться» и «На экран Домой».';
   showModal(`<h2>Добавить Diary на экран домой</h2>
-    <p class="note"><strong>iPhone.</strong> Открой Diary в Safari. Нажми «Поделиться», затем «На экран Домой» и включи «Открывать как веб-приложение», если этот пункт есть.</p>
-    <p class="note"><strong>Android.</strong> Открой Diary в Chrome. В меню ⋮ выбери «Добавить на главный экран» → «Установить».</p>
-    <div class="actions"><button class="secondary" data-action="close">Закрыть</button></div>`);
+    <p class="note"><strong>iPhone.</strong> ${instruction}</p>
+    ${hostedMmis ? "" : `<a class="secondary install-link" href="${MMIS_WEB_LOGIN}">Открыть веб-приложение</a>`}
+    <p class="note"><strong>Android.</strong> Скачай APK и открой файл на телефоне.</p>
+    <a class="secondary install-link" href="${apkDownload}">Скачать APK для Android</a>
+    <div class="actions"><button class="secondary" data-action="${fromEntry ? "webEntry" : "close"}">${fromEntry ? "Назад" : "Закрыть"}</button></div>`);
 }
 
 if (browserApp) {
-  window.addEventListener("beforeinstallprompt", (event) => {
-    event.preventDefault();
-    installPrompt = event;
-  });
-  window.addEventListener("appinstalled", () => {
-    installPrompt = undefined;
-    if (tab === "settings") renderSettings();
-  });
+  window.addEventListener("beforeinstallprompt", (event) => event.preventDefault());
 }
 
 async function mmisSession() {
@@ -845,7 +840,9 @@ function showHostedEntry(providers) {
     "Не удалось открыть вход в ММИС. Попробуй ещё раз.";
   showModal(`<div class="entry-intro hosted-entry">${icon("book")}<h2>Вход в Diary</h2>
     <p class="note">${message}</p></div><div class="entry-actions">${signIn}
-    <button class="secondary" data-action="webGuest">Продолжить без аккаунта</button></div>`);
+    <button class="secondary" data-action="webGuest">Продолжить без аккаунта</button>
+    ${androidBrowser ? `<a class="secondary install-link" href="${apkDownload}">Скачать APK для Android</a>` :
+      !standalone() ? '<button class="secondary" data-action="installWeb">Добавить на экран домой</button>' : ""}</div>`);
 }
 
 async function showGuestPicker() {
@@ -944,10 +941,10 @@ function refreshMmisData(session) {
   if (session.grades) refresh("grades", store.mmisGrades, 5, refreshMmisGrades);
   if (session.schedule) {
     refresh("schedule", store.mmisSchedule, 5, refreshMmisSchedule);
-    if (directMmis)
-      refresh("journal", store.mmisJournal?.attendanceDays && store.mmisJournal,
-        store.mmisJournal?.complete ? 15 : 5, refreshMmisJournal);
   }
+  if (canReadJournal(session))
+    refresh("journal", store.mmisJournal?.attendanceDays && store.mmisJournal,
+      store.mmisJournal?.complete ? 15 : 5, refreshMmisJournal);
 }
 
 function subjectKey(value) {
@@ -1290,7 +1287,7 @@ async function mmisAccountDialog() {
         `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>${directMmis ? "Зачётная книжка" : "Оценки ММИС"}</span>${icon("right")}</button>`,
       );
     }
-    if ((directMmis && session.schedule) || store.mmisJournal)
+    if (canReadJournal(session) || store.mmisJournal)
       actions.insertAdjacentHTML("beforebegin", `<button class="setting setting-action" data-action="mmisJournal">${icon("book")}<span>Журнал занятий</span>${icon("right")}</button>`);
     actions.innerHTML = `<div class="actions">${session.csv ? '<button type="button" class="primary" id="mmis-account-sync">Получить данные</button>' : ""}
       ${session.schedule ? '<button type="button" class="primary" id="mmis-account-schedule">Обновить расписание</button>' : ""}
@@ -2371,6 +2368,10 @@ document.addEventListener("click", (e) => {
       modal.close();
       navigate("search");
       break;
+    case "webEntry":
+      if (currentMmisSession?.connected) modal.close();
+      else showHostedEntry();
+      break;
     case "webRetry":
       modal.close();
       startHostedDiary();
@@ -2389,7 +2390,7 @@ document.addEventListener("click", (e) => {
       if (hasMmisAccount || store.mmisGrades) mmisGradesDialog();
       break;
     case "mmisJournal":
-      if (directMmis || store.mmisJournal) mmisJournalDialog();
+      if (canReadJournal() || store.mmisJournal) mmisJournalDialog();
       break;
     case "installWeb":
       installWebApp();

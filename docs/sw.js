@@ -1,5 +1,5 @@
 const prefix = "diary-shell-";
-const cacheName = prefix + "1.1.14-web";
+const cacheName = prefix + "1.1.15-web";
 const shell = [
   "./index.html",
   "./app.js",

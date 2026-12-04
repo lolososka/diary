@@ -72,6 +72,30 @@ before(async () => {
         { дата: "2026-12-03T00:00:00", номерЗанятия: 4, дисциплина: "График", элементГрафика: true },
       ] } });
     }
+    if (path === "/api/Journals/JournalList") {
+      const { searchParams } = new URL(address);
+      assert.equal(searchParams.get("groupID"), "null");
+      assert.equal(searchParams.get("prepID"), "null");
+      assert.equal(options.headers.Authorization, "Bearer fixture-token");
+      return json({ state: 1, data: { returnList: [{ id: 21 }, { id: 22 }] } });
+    }
+    if (path === "/api/Journals/Journal") {
+      const id = new URL(address).searchParams.get("journalID");
+      assert.equal(options.headers.Authorization, "Bearer fixture-token");
+      assert.ok(["21", "22"].includes(id));
+      if (id === "22") return json({ state: -2 });
+      return json({ state: 1, data: {
+        journalInfo: { dis: "Физика", type: "Практика", teacherName: "Иванова" },
+        journalVal: [{ id: 5, value: "5", numberValue: 5, isMark: true }, { id: 8, value: "Д" }, { id: 9, value: "СО" }],
+        journalDates: [
+          { dateID: 2, date: "2026-11-10" }, { dateID: 3, date: "2026-11-11" },
+          { dateID: 4, date: "2026-11-11" }, { dateID: 5, date: "2026-11-12" },
+          { dateID: 6, date: "2099-12-01" },
+        ],
+        journalData: [{ id: 99, 2: 9, 3: 5, 5: 9, name: "Чужая запись" },
+          { id: 42, 2: 5, 3: 8, 6: 5 }],
+      } });
+    }
     throw new Error("Unexpected upstream request: " + address);
   };
   server = createDiaryServer(settings);
@@ -106,6 +130,7 @@ test("student login returns only the account's normalized gradebook and schedule
   const account = await session.json();
   assert.equal(account.grades, true);
   assert.equal(account.schedule, true);
+  assert.equal(account.journal, true);
   const grades = await realFetch(local + "/api/mmis/grades", { headers: { Cookie: sessionCookie } });
   assert.equal(grades.status, 200);
   const output = await grades.text();
@@ -126,6 +151,21 @@ test("student login returns only the account's normalized gradebook and schedule
     { date: "2026-12-03", number: 3, name: "Физика", teacher: "Иванова", room: "312",
       start: "12:20", end: "13:45", replacement: false },
   ] });
+  assert.equal((await realFetch(local + "/api/mmis/journal")).status, 401);
+  const journal = await realFetch(local + "/api/mmis/journal", { headers: { Cookie: sessionCookie } });
+  assert.equal(journal.status, 200);
+  assert.equal(journal.headers.get("X-Diary-Account"), account.scope);
+  assert.equal(journal.headers.get("Cache-Control"), "no-store");
+  const gradeJournal = await journal.json();
+  assert.equal(gradeJournal.loaded, 1);
+  assert.equal(gradeJournal.total, 2);
+  assert.equal(gradeJournal.complete, false);
+  assert.deepEqual(gradeJournal.marks.map(({ label, value }) => [label, value]), [["5", 5], ["Д", null]]);
+  assert.deepEqual(gradeJournal.attendanceDays, {
+    "2026-11-10": { total: 1 },
+    "2026-11-11": { total: 2, duty: 1 },
+    "2026-11-12": { total: 1 },
+  });
 });
 
 test("a remembered browser stays signed in after a restart and renews an expired MMIS token", async (t) => {

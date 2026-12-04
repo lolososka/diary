@@ -350,10 +350,23 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="312", exact=True).click()
         expect(page.locator(".lesson")).to_contain_text("Физика")
         self.settings()
-        page.evaluate("window.dispatchEvent(new Event('appinstalled'))")
         page.get_by_role("button", name="Добавить на экран домой").click()
         expect(page.get_by_role("dialog", name="Добавить Diary на экран домой")).to_be_visible()
-        expect(page.get_by_text("Открой Diary в Safari", exact=False)).to_be_visible()
+        expect(page.get_by_role("link", name="Открыть веб-приложение")).to_have_attribute(
+            "href", "https://diary-mmis.onrender.com/")
+
+    def test_android_web_uses_the_apk_download(self):
+        context = self.browser.new_context(
+            user_agent="Mozilla/5.0 (Linux; Android 15; Pixel 7) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36",
+            viewport={"width": 320, "height": 640}, reduced_motion="reduce",
+        )
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.goto(self.origin + "/docs/")
+        page.get_by_role("button", name="Настройки", exact=True).click()
+        expect(page.get_by_role("link", name="Скачать APK для Android")).to_have_attribute(
+            "href", "https://github.com/lolososka/diary/releases/latest/download/Diary.apk")
+        expect(page.get_by_role("button", name="Добавить на экран домой")).to_have_count(0)
 
     def test_web_profile_opens_a_restored_android_journal(self):
         page = self.page
@@ -475,7 +488,7 @@ class Smoke(unittest.TestCase):
 
         page.route(self.origin + "/docs/", inject_account_page)
         page.route("**/api/mmis/session", lambda route: route.fulfill(json={
-            "connected": True, "scope": scope, "name": "ЕАТК", "grades": True, "schedule": True,
+            "connected": True, "scope": scope, "name": "ЕАТК", "grades": True, "schedule": True, "journal": True,
         }))
         headers = {"X-Diary-Account": scope}
         page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers=headers, json={
@@ -485,14 +498,27 @@ class Smoke(unittest.TestCase):
         page.route("**/api/mmis/grades", lambda route: route.fulfill(headers=headers, json={
             "subjects": [{"subject": "История", "marks": [{"value": 4, "date": "2026-12-03"}]}],
         }))
+        page.route("**/api/mmis/journal", lambda route: route.fulfill(headers=headers, json={
+            "complete": True, "marks": [
+                {"subject": "История", "label": "5", "value": 5, "teacher": "", "kind": "", "date": "2026-12-03"},
+            ], "attendanceDays": {"2026-12-03": {"total": 2}},
+        }))
         page.goto(self.origin + "/docs/")
         expect(page.get_by_role("button", name="Моя учебная группа")).to_be_visible()
         expect(page.locator(".lesson")).to_contain_text("История")
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("4")
-        expect(page.get_by_role("button", name="Весь журнал")).to_have_count(0)
-        page.get_by_role("button", name="Все оценки").click()
-        expect(page.get_by_role("dialog", name="Оценки ММИС")).to_be_visible()
+        expect(page.locator(".profile-metric dd").first).to_have_text("5")
+        expect(page.locator("#flame")).to_have_text("1")
+        for width, height in [(320, 640), (430, 932), (768, 1024), (1366, 768)]:
+            page.set_viewport_size({"width": width, "height": height})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            expect(page.locator("#flame")).to_be_visible()
+        page.get_by_role("button", name="Расписание", exact=True).click()
+        expect(page.get_by_text("Источник · Расписание ММИС")).to_have_count(0)
+        expect(page.locator(".lesson .grade")).to_have_text("5")
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        page.get_by_role("button", name="Весь журнал").click()
+        expect(page.get_by_role("dialog", name="Журнал занятий")).to_be_visible()
 
     def test_hosted_browser_asks_for_login_only_when_signed_out(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
