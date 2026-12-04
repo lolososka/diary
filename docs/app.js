@@ -4,7 +4,7 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
-const VERSION = "1.1.6";
+const VERSION = "1.1.7";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const mmisGroupId = "mmis-eatk";
 const hasMmisAccount = Boolean(
@@ -228,18 +228,28 @@ function renderSchedule() {
   const monday = add(date, -((date.getDay() + 6) % 7)),
     ls = lessons();
   const isHome = tab === "home";
-  const journal = group().id === mmisGroupId ? journalForDay(daykey(date), ls) : new Map();
+  const isMmisGroup = group().id === mmisGroupId;
+  const journal = isMmisGroup ? journalForDay(daykey(date), ls) : new Map();
   const heading =
     daykey(date) === daykey(today())
       ? "Сегодня"
       : cap(fmt(date, { weekday: "long" }));
-  let html = `<section class="week-panel glass" aria-label="${tab === "home" ? "Сводка на сегодня" : "Календарь"}"><div class="bar"><button class="groupbtn" data-action="groups">${icon("users")}<span>${esc(group().name)}</span>${icon("down")}</button>${tab === "home" ? '<button class="secondary compact" data-action="schedule">Вся неделя</button>' : `<div class="weeknav"><button data-action="prev" aria-label="Предыдущая неделя">${icon("left")}</button><button data-action="today">Сегодня</button><button data-action="next" aria-label="Следующая неделя">${icon("right")}</button></div>`}</div>`;
-  if (tab === "home")
+  let html = `<section class="week-panel glass" aria-label="${isHome ? "Сводка на сегодня" : "Календарь"}">
+    <div class="bar ${isHome ? "" : "calendar-toolbar"}">
+    <button class="groupbtn" data-action="groups">${icon("users")}<span>${esc(group().name)}</span>${icon("down")}</button>
+    ${isHome ? '<button class="secondary compact" data-action="schedule">Вся неделя</button>'
+      : '<button class="calendar-today" data-action="today">Сегодня</button>'}</div>`;
+  if (isHome)
     html += `<div class="date-summary"><strong>${esc(fmt(date, { day: "numeric", month: "long" }))}</strong><span>${esc(cap(fmt(date, { weekday: "long" })))}${group().id === mmisGroupId && dayState(date).count !== null ? " · " + dayState(date).label : ""}</span></div>`;
   else {
     const end = add(monday, 6);
-    const range = `${fmt(monday, { day: "numeric", month: "long" })} – ${fmt(end, { day: "numeric", month: "long", year: "numeric" })}`;
-    html += `<p class="week-range">${esc(range)}</p><div class="week">`;
+    const showYear = end.getFullYear() !== today().getFullYear() || monday.getFullYear() !== end.getFullYear();
+    const range = `${fmt(monday, { day: "numeric", month: "short", ...(monday.getFullYear() !== end.getFullYear() ? { year: "numeric" } : {}) })} — ${fmt(end, { day: "numeric", month: "short", ...(showYear ? { year: "numeric" } : {}) })}`;
+    html += `<div class="weeknav week-heading">
+        <button data-action="prev" aria-label="Предыдущая неделя">${icon("left")}</button>
+        <p class="week-range" aria-live="polite">${esc(range)}</p>
+        <button data-action="next" aria-label="Следующая неделя">${icon("right")}</button>
+      </div><div class="week">`;
     for (let i = 0; i < 7; i++) {
       let d = add(monday, i),
         status = dayState(d);
@@ -279,7 +289,7 @@ function renderSchedule() {
         : store.imports[key()]
           ? "Источник · CSV"
           : "";
-  html += `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>${source && (!isHome || group().id !== mmisGroupId) ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
+  html += `${isMmisGroup ? "" : `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>`}${source && (!isHome || !isMmisGroup) ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
   if (tab === "home" && (currentMmisSession?.grades || store.mmisGrades))
     html += `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>${directMmis ? "Зачётная книжка" : "Оценки ММИС"}</span>${icon("right")}</button>`;
   if (tab === "home" && (currentMmisSession?.schedule || store.mmisJournal))
@@ -1628,6 +1638,7 @@ document.addEventListener("click", (e) => {
       update([]);
       break;
     case "addLesson":
+      if (group().id === mmisGroupId) break;
       editLesson(lessons().length);
       break;
     case "addGroup":

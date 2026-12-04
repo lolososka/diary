@@ -911,8 +911,44 @@ textarea {
   align-items: center;
 }
 
-[data-view="schedule"] .week-panel .bar {
-  margin-bottom: 6px;
+.calendar-toolbar {
+  margin-bottom: 8px;
+}
+
+.week-panel .calendar-toolbar .groupbtn {
+  min-height: 36px;
+}
+
+.calendar-today {
+  min-height: 36px;
+  padding: 5px 10px;
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.calendar-today:hover, .week-heading button:hover {
+  background: var(--grade);
+  color: var(--fg);
+}
+
+.week-heading {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 38px;
+  text-align: center;
+}
+
+.week-heading .week-range {
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 720;
+  margin: 0;
+}
+
+.week-heading button {
+  width: 38px;
+  height: 36px;
+  border-radius: 11px;
 }
 
 [data-view="schedule"] .week-panel .week {
