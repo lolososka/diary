@@ -2,6 +2,7 @@
 import functools
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import ssl
@@ -204,8 +205,11 @@ class Smoke(unittest.TestCase):
             +document.querySelector(".week .pill").style.getPropertyValue("--pill-stretch") > 1.15""")
         input.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
         expect(end).to_have_attribute("aria-pressed", "true")
-        lens = page.locator(".week .pill").bounding_box()
-        self.assertAlmostEqual(lens["x"], b["x"], delta=2)
+        page.wait_for_function("""() => {
+            const lens = document.querySelector(".week .pill").getBoundingClientRect();
+            const day = document.querySelector(".week .day.active").getBoundingClientRect();
+            return Math.abs(lens.x - day.x) < 2;
+        }""")
         page.get_by_role("button", name="Следующая неделя").click()
         expect(page.locator('.week [data-date="2026-12-07"]')).to_have_attribute("aria-pressed", "true")
         page.get_by_role("button", name="Предыдущая неделя").click()
@@ -317,6 +321,74 @@ class Smoke(unittest.TestCase):
             "href", "https://play.google.com/store/apps/details?id=mmis.mobile"
         )
 
+    def test_web_catalog_and_local_schedule_search_work_offline(self):
+        page = self.page
+        expect(page.get_by_role("link", name="Войти в ММИС")).to_have_attribute(
+            "href", "https://diary-mmis.onrender.com/")
+        page.evaluate("navigator.serviceWorker.ready")
+        page.wait_for_function("Boolean(navigator.serviceWorker.controller)")
+        self.context.set_offline(True)
+        page.get_by_role("button", name="Выбрать группу").click()
+        page.get_by_role("searchbox").fill("б2-25")
+        page.get_by_role("button", name="Б2-25 АИРЭОиБЛА").click()
+        expect(page.get_by_role("button", name="Б2-25")).to_be_visible()
+        page.get_by_role("button", name="Импорт CSV").click()
+        page.locator("#csvFile").set_input_files({
+            "name": "schedule.csv", "mimeType": "text/csv", "buffer": CSV.replace("Тест-101", "Б2-25").encode(),
+        })
+        page.get_by_role("button", name="Проверить").click()
+        page.get_by_role("button", name="Импортировать", exact=True).click()
+        page.get_by_role("button", name="Поиск", exact=True).click()
+        page.get_by_role("button", name="Преподаватели", exact=True).click()
+        page.get_by_role("button", name="Иванова Анна Александровна").click()
+        expect(page.locator(".lesson")).to_have_count(1)
+        expect(page.locator(".lesson")).to_contain_text("Физика")
+        expect(page.locator(".lesson .grade")).to_have_count(0)
+        page.get_by_role("button", name="Поиск", exact=True).click()
+        page.get_by_role("button", name="Аудитории", exact=True).click()
+        page.get_by_role("searchbox").fill("312")
+        page.get_by_role("button", name="312", exact=True).click()
+        expect(page.locator(".lesson")).to_contain_text("Физика")
+        self.settings()
+        page.get_by_role("button", name="Добавить на экран домой").click()
+        expect(page.get_by_role("dialog", name="Добавить Diary на экран домой")).to_be_visible()
+        expect(page.get_by_role("link", name="Открыть веб-приложение")).to_have_attribute(
+            "href", "https://diary-mmis.onrender.com/")
+
+    def test_android_web_uses_the_apk_download(self):
+        context = self.browser.new_context(
+            user_agent="Mozilla/5.0 (Linux; Android 15; Pixel 7) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36",
+            viewport={"width": 320, "height": 640}, reduced_motion="reduce",
+        )
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.goto(self.origin + "/docs/")
+        page.get_by_role("button", name="Настройки", exact=True).click()
+        expect(page.get_by_role("link", name="Скачать APK для Android")).to_have_attribute(
+            "href", "https://github.com/lolososka/diary/releases/latest/download/Diary.apk")
+        expect(page.get_by_role("button", name="Добавить на экран домой")).to_have_count(0)
+
+    def test_web_profile_opens_a_restored_android_journal(self):
+        page = self.page
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        page.get_by_role("button", name="Резервная копия").click()
+        backup = {"format": "diary-backup-v1", "data": {
+            "groups": [{"id": "local", "name": "Моя группа"}], "group": "local", "days": {},
+            "mmisJournal": {"at": "2026-12-03T11:00:00Z", "complete": True,
+                "marks": [{"date": "2026-12-03", "subject": "Физика", "label": "5",
+                           "teacher": "", "kind": "", "value": 5}],
+                "attendanceDays": {"2026-12-03": {"total": 4, "duty": 1}}},
+        }}
+        page.locator("#backupText").fill(json.dumps(backup, ensure_ascii=False))
+        page.get_by_role("button", name="Восстановить из текста").click()
+        page.locator("#confirmRestore").click()
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        expect(page.locator(".profile-metric dd").first).to_have_text("5")
+        expect(page.locator(".profile-metric dd").nth(1)).to_contain_text("25%")
+        page.get_by_role("button", name="Весь журнал").click()
+        expect(page.get_by_role("dialog", name="Журнал занятий")).to_be_visible()
+        expect(page.locator("#journal-list .grade")).to_have_text("5")
+
     def test_account_ui_keeps_imports_with_the_signed_in_student(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
         self.addCleanup(context.close)
@@ -402,6 +474,96 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
         page.get_by_role("button", name="Оценки ММИС").click()
         expect(page.get_by_role("dialog").locator(".grade.red")).to_have_text("2")
+    def test_connected_web_profile_and_schedule_use_the_account_copy(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.clock.install(time="2026-12-03T11:00:00Z")
+        scope = "e" * 64
+
+        def inject_account_page(route):
+            original = route.fetch()
+            body = original.text().replace("<head>", '<head><meta name="diary-mmis-account" content="enabled">')
+            route.fulfill(response=original, body=body)
+
+        page.route(self.origin + "/docs/", inject_account_page)
+        page.route("**/api/mmis/session", lambda route: route.fulfill(json={
+            "connected": True, "scope": scope, "name": "ЕАТК", "grades": True, "schedule": True, "journal": True,
+        }))
+        headers = {"X-Diary-Account": scope}
+        page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers=headers, json={
+            "group": "Моя учебная группа",
+            "lessons": [{"date": "2026-12-03", "number": 1, "name": "История", "room": "237"}],
+        }))
+        page.route("**/api/mmis/grades", lambda route: route.fulfill(headers=headers, json={
+            "subjects": [{"subject": "История", "marks": [{"value": 4, "date": "2026-12-03"}]}],
+        }))
+        page.route("**/api/mmis/journal", lambda route: route.fulfill(headers=headers, json={
+            "complete": True, "marks": [
+                {"subject": "История", "label": "5", "value": 5, "teacher": "", "kind": "", "date": "2026-12-03"},
+            ], "attendanceDays": {"2026-12-03": {"total": 2}},
+        }))
+        page.goto(self.origin + "/docs/")
+        expect(page.get_by_role("button", name="Моя учебная группа")).to_be_visible()
+        expect(page.locator(".lesson")).to_contain_text("История")
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        expect(page.locator(".profile-metric dd").first).to_have_text("5")
+        expect(page.locator("#flame")).to_have_text("1")
+        for width, height in [(320, 640), (430, 932), (768, 1024), (1366, 768)]:
+            page.set_viewport_size({"width": width, "height": height})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            expect(page.locator("#flame")).to_be_visible()
+        page.get_by_role("button", name="Расписание", exact=True).click()
+        expect(page.get_by_text("Источник · Расписание ММИС")).to_have_count(0)
+        expect(page.locator(".lesson .grade")).to_have_text("5")
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        page.get_by_role("button", name="Весь журнал").click()
+        expect(page.get_by_role("dialog", name="Журнал занятий")).to_be_visible()
+
+    def test_hosted_browser_asks_for_login_only_when_signed_out(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+        connected = False
+        initial_request = []
+
+        def inject_account_page(route):
+            original = route.fetch()
+            body = original.text().replace("<head>", '<head><meta name="diary-mmis-account" content="hosted">')
+            route.fulfill(response=original, body=body)
+
+        def session(route):
+            if not initial_request:
+                initial_request.append(route)
+                return
+            route.fulfill(json={"connected": True, "scope": "a" * 64, "grades": False}
+                if connected else {"connected": False, "providers": [{"id": "eatk", "name": "ЕАТК"}]})
+
+        context.route(self.origin + "/docs/**", inject_account_page)
+        context.route("**/api/mmis/session", session)
+        page = context.new_page()
+        with page.expect_request("**/api/mmis/session"):
+            page.goto(self.origin + "/docs/")
+        entry = page.get_by_role("dialog", name="Вход в Diary")
+        expect(entry).to_be_visible()
+        expect(entry.get_by_role("link", name="Войти в ММИС")).to_have_attribute("href", "/auth/mmis/start?provider=eatk")
+        # A cold-start request may still be pending when the sign-in choice opens.
+        self.assertEqual(len(initial_request), 1)
+        entry.get_by_role("button", name="Продолжить без аккаунта").click()
+        initial_request[0].fulfill(json={"connected": False, "providers": [{"id": "eatk", "name": "ЕАТК"}]})
+        expect(page.get_by_role("heading", name="Поиск расписания")).to_be_visible()
+        with page.expect_response("**/api/mmis/session"):
+            page.reload()
+        expect(entry).to_be_hidden()
+
+        connected = True
+        page.close()
+        reopened = context.new_page()
+        with reopened.expect_response("**/api/mmis/session"):
+            reopened.goto(self.origin + "/docs/?mmis=account")
+        expect(reopened).to_have_url(self.origin + "/docs/")
+        expect(reopened.get_by_role("heading", name="Дневник")).to_be_visible()
+        expect(reopened.locator("#modal")).to_be_hidden()
+
     def test_android_schedule_counts_and_links_only_unambiguous_marks(self):
         context = self.browser.new_context(service_workers="block")
         self.addCleanup(context.close)

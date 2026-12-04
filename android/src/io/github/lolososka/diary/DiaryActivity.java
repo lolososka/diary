@@ -296,6 +296,7 @@ public final class DiaryActivity extends Activity {
         switch (file) {
             case "index.html": return "text/html";
             case "app.js":
+            case "college-groups.js":
             case "sync.js":
             case "grades.js": return "text/javascript";
             case "style.css": return "text/css";
