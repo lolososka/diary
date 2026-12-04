@@ -127,16 +127,20 @@ public final class ScheduleWidget extends AppWidgetProvider {
             .putExtra(DAY, agenda.date.toString());
         card.setOnClickPendingIntent(android.R.id.background, PendingIntent.getActivity(context, id, launch,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        card.removeAllViews(R.id.widget_lessons);
+        card.setViewVisibility(R.id.widget_footer, View.GONE);
         card.setTextViewText(R.id.widget_heading, agenda.heading());
         card.setTextViewText(R.id.widget_chip, agenda.lessons == null
             ? context.getString(R.string.widget_timetable) : pairs(agenda.lessons.length()));
-        if (agenda.lessons == null) {
+        boolean hasLessons = agenda.lessons != null;
+        int color = hasLessons && agenda.lessons.length() == 4 ? R.color.widget_yellow : R.color.widget_mint;
+        card.setTextColor(R.id.widget_chip, context.getColor(color));
+        card.setViewVisibility(R.id.widget_message, hasLessons ? View.GONE : View.VISIBLE);
+        if (!hasLessons) {
             card.setTextViewText(R.id.widget_message, agenda.message);
             return card;
         }
-        card.setViewVisibility(R.id.widget_message, View.GONE);
         int count = agenda.lessons.length();
-        if (count == 4) card.setTextColor(R.id.widget_chip, context.getColor(R.color.widget_yellow));
         float scale = Math.max(1f, context.getResources().getConfiguration().fontScale);
         float effectiveHeight = height / scale;
         int limit = Math.max(1, Math.min(8, (int) ((effectiveHeight - 65) / 37)));
