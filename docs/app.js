@@ -5,17 +5,18 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
-const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/?mmis=account";
-const VERSION = "1.1.12";
+const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
+const VERSION = "1.1.13";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
 const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 let installPrompt;
 const mmisGroupId = "mmis-eatk";
-const hasMmisAccount = Boolean(
-  directMmis || document.querySelector('meta[name="diary-mmis-account"]'),
-);
+const mmisAccountMeta = document.querySelector('meta[name="diary-mmis-account"]');
+const hostedMmis = mmisAccountMeta?.content === "hosted";
+const hasMmisAccount = Boolean(directMmis || mmisAccountMeta);
+const browserGuestKey = "diary.web.guest";
 const localKey = "diary.v1";
 const guestKey = "diary.guest.v1";
 const guestGroupKey = "diary.guest.group";
@@ -649,7 +650,8 @@ function renderProfile() {
         ${mark.date ? `<small class="muted">${esc(fmt(new Date(mark.date + "T12:00:00"), { day: "numeric", month: "short" }))}</small>` : ""}</span>
         <span class="grade ${mark.value === 2 ? "red" : ""}">${esc(mark.label || mark.value)}</span></div>`).join("") :
         `<p class="note">${journal ? "В журнале пока нет оценок." : directMmis && currentMmisSession?.schedule ?
-          "Журнал занятий ещё загружается." : hasMmisAccount ? "Подключи ММИС, чтобы загрузить журнал." :
+          "Журнал занятий ещё загружается." : hostedMmis && currentMmisSession?.connected ?
+          "Загружаю оценки ММИС…" : hasMmisAccount ? "Подключи ММИС, чтобы загрузить журнал." :
           "Добавь оценки из файла или восстанови копию Diary."}</p>
         ${directMmis && currentMmisSession?.schedule ? '<button class="secondary" data-action="mmisJournal">Журнал занятий</button>' :
           hasMmisAccount ? '<button class="secondary" data-action="mmisAccount">Аккаунт ММИС</button>' :
@@ -803,6 +805,39 @@ function showEntryChoice() {
     <p class="note">Войди через ММИС, чтобы увидеть свои оценки, пропуски и огонёк.</p></div>
     <div class="entry-actions"><button class="primary" data-action="mmisDirectLogin">Войти в ММИС</button>
     <button class="secondary" data-action="guestPicker">Продолжить без аккаунта</button></div>`);
+}
+
+function startHostedDiary() {
+  const entry = new URLSearchParams(location.search).get("mmis");
+  if (entry) history.replaceState(null, "", location.pathname);
+  let guest = false;
+  try { guest = localStorage.getItem(browserGuestKey) === "yes"; } catch {}
+  const showAfterIntro = (providers) => {
+    if (modal.open) return;
+    if (diaryIntro.hidden) showHostedEntry(providers);
+    else showAfterSplash = () => { if (!modal.open) showHostedEntry(providers); };
+  };
+  mmisSession().then((session) => {
+    if (session.connected) {
+      try { localStorage.removeItem(browserGuestKey); } catch {}
+      return;
+    }
+    if (!guest || entry === "account") showAfterIntro(session.providers);
+  }).catch(() => {
+    if (!guest) showAfterIntro(null);
+  });
+}
+
+function showHostedEntry(providers) {
+  const provider = Array.isArray(providers) && providers.find((item) => item.id === "eatk");
+  const signIn = provider
+    ? '<a class="primary web-login" href="/auth/mmis/start?provider=eatk">Войти в ММИС</a>'
+    : '<button class="primary" data-action="webRetry">Проверить подключение</button>';
+  const message = provider ? "Войди через ММИС ЕАТК, чтобы открыть личные оценки и расписание." :
+    "Не удалось открыть вход в ММИС. Попробуй ещё раз.";
+  showModal(`<div class="entry-intro">${icon("book")}<h2>Вход в Diary</h2>
+    <p class="note">${message}</p></div><div class="entry-actions">${signIn}
+    <button class="secondary" data-action="webGuest">Продолжить без аккаунта</button></div>`);
 }
 
 async function showGuestPicker() {
@@ -1326,7 +1361,11 @@ async function signOutMmis(status, button) {
     });
     if (!reply.ok) throw new Error();
     activateMmisSession({ connected: false });
-    if (directMmis) {
+    if (hostedMmis) {
+      if (modal.open) modal.close();
+      navigate("home");
+      startHostedDiary();
+    } else if (directMmis) {
       navigate("home");
       if (guestMode) modal.close();
       else showEntryChoice();
@@ -2318,6 +2357,15 @@ document.addEventListener("click", (e) => {
     case "mmisAccount":
       if (hasMmisAccount) mmisAccountDialog();
       break;
+    case "webGuest":
+      try { localStorage.setItem(browserGuestKey, "yes"); } catch {}
+      modal.close();
+      navigate("search");
+      break;
+    case "webRetry":
+      modal.close();
+      startHostedDiary();
+      break;
     case "mmisDirectLogin":
       if (directMmis) globalThis.DiaryAndroid.signInMmis();
       break;
@@ -2352,9 +2400,13 @@ const diaryIntro = $("#diary-intro");
 let introTimer;
 let introExitTimer;
 let entryPending = false;
+let showAfterSplash;
 
 function finishDiaryIntro() {
   diaryIntro.hidden = true;
+  const after = showAfterSplash;
+  showAfterSplash = undefined;
+  after?.();
   if (entryPending) {
     entryPending = false;
     showEntryChoice();
@@ -2428,7 +2480,12 @@ if (globalThis.DiaryAndroid) {
 }
 render();
 startDiaryIntro();
-if (hasMmisAccount) {
+if (hostedMmis) {
+  startHostedDiary();
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) startHostedDiary();
+  });
+} else if (hasMmisAccount) {
   const entry = new URLSearchParams(location.search).get("mmis");
   if (entry === "account") {
     history.replaceState(null, "", location.pathname);
