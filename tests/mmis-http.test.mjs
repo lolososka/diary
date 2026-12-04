@@ -5,6 +5,23 @@ import { createDiaryServer } from "../server/mmis.mjs";
 const realFetch = globalThis.fetch;
 let server;
 let local;
+let tokenExpired = false;
+let sessionRevoked = false;
+let refreshes = 0;
+const settings = {
+  DIARY_ORIGIN: "https://diary.example.test",
+  DIARY_SCOPE_SECRET: "1234567890abcdef1234567890abcdef",
+  MMIS_PROVIDERS: JSON.stringify([{ id: "eatk", name: "ЕАТК", mode: "password", origin: "http://82.194.246.66" }]),
+};
+
+async function listen(instance) {
+  await new Promise((resolve) => instance.listen(0, "127.0.0.1", resolve));
+  return `http://127.0.0.1:${instance.address().port}`;
+}
+
+function close(instance) {
+  return new Promise((resolve) => { instance.close(resolve); instance.closeAllConnections(); });
+}
 
 before(async () => {
   globalThis.fetch = async (url, options = {}) => {
@@ -19,14 +36,28 @@ before(async () => {
     if (path === "/api/tokenauth" && options.method === "POST") {
       const body = JSON.parse(options.body);
       return body.userName === "student" && body.password === "correct" && body.fingerprint === "device-1"
-        ? json({ state: 1, data: { accessToken: "fixture-token" } })
+        ? json({ state: 1, data: { accessToken: "fixture-token", refreshToken: "fixture-refresh" } })
         : json({ state: -1, msg: "invalid" }, 400);
     }
     if (path === "/api/tokenauth")
       return json({ state: 1, data: { user: { userID: -42 } } });
+    if (path === "/api/Auth/UpdateToken") {
+      assert.equal(options.method, "POST");
+      assert.match(options.headers.Cookie, /refreshToken=fixture-refresh/);
+      assert.equal(options.headers.fp, "device-1");
+      if (sessionRevoked) return json({}, 401);
+      refreshes++;
+      return json({ token: "fixture-renewed", refreshToken: "fixture-refresh-new" });
+    }
+    if (path === "/api/auth/logout") {
+      sessionRevoked = true;
+      return json({ state: 1 });
+    }
     if (path === "/api/EducationalActivity/ZachBook") {
       assert.equal(new URL(address).searchParams.get("studentID"), "null");
-      assert.equal(options.headers.Authorization, "Bearer fixture-token");
+      if (sessionRevoked || (tokenExpired && options.headers.Authorization === "Bearer fixture-token"))
+        return json({}, 401);
+      assert.equal(options.headers.Authorization, tokenExpired ? "Bearer fixture-renewed" : "Bearer fixture-token");
       return json({ state: 1, data: { zachBook: [
         { dis: "Физика", teacherName: "Иванова", markNumber: 5, mark: "5", date: "03.12.2026", controlForm: "Экзамен" },
         { dis: "История", teacherName: "Петров", markNumber: 7, mark: "Зачтено", controlForm: "Зачёт" },
@@ -43,21 +74,16 @@ before(async () => {
     }
     throw new Error("Unexpected upstream request: " + address);
   };
-  server = createDiaryServer({
-    DIARY_ORIGIN: "https://diary.example.test",
-    DIARY_SCOPE_SECRET: "1234567890abcdef1234567890abcdef",
-    MMIS_PROVIDERS: JSON.stringify([{ id: "eatk", name: "ЕАТК", mode: "password", origin: "http://82.194.246.66" }]),
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  local = `http://127.0.0.1:${server.address().port}`;
+  server = createDiaryServer(settings);
+  local = await listen(server);
 });
 
 after(async () => {
   globalThis.fetch = realFetch;
-  if (server) await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
+  if (server) await close(server);
 });
 
-test("student login returns only the account's normalized gradebook and schedule", async () => {
+async function signIn() {
   const start = await realFetch(local + "/auth/mmis/start?provider=eatk");
   assert.equal(start.status, 200);
   const cookie = start.headers.getSetCookie()[0].split(";")[0];
@@ -69,7 +95,12 @@ test("student login returns only the account's normalized gradebook and schedule
     body: new URLSearchParams({ state, username: "student", password: "correct" }),
   });
   assert.equal(login.status, 303);
-  const sessionCookie = login.headers.getSetCookie().find((item) => item.startsWith("__Host-diary-session=")).split(";")[0];
+  assert.equal(login.headers.get("location"), "/");
+  return login.headers.getSetCookie().filter((item) => !item.includes("Max-Age=0;"));
+}
+
+test("student login returns only the account's normalized gradebook and schedule", async () => {
+  const sessionCookie = (await signIn()).map((item) => item.split(";")[0]).join("; ");
   const session = await realFetch(local + "/api/mmis/session", { headers: { Cookie: sessionCookie } });
   const account = await session.json();
   assert.equal(account.grades, true);
@@ -94,6 +125,53 @@ test("student login returns only the account's normalized gradebook and schedule
     { date: "2026-12-03", number: 3, name: "Физика", teacher: "Иванова", room: "312",
       start: "12:20", end: "13:45", replacement: false },
   ] });
+});
+
+test("a remembered browser stays signed in after a restart and renews an expired MMIS token", async (t) => {
+  const stored = await signIn();
+  assert.ok(stored.some((item) => item.startsWith("__Host-diary-browser=")));
+  assert.ok(stored.every((item) => /HttpOnly; SameSite=Lax/.test(item)));
+  assert.ok(stored.some((item) => /Max-Age=12096\d\d;/.test(item)));
+  assert.doesNotMatch(stored.join(" "), /fixture-(?:token|refresh)|correct/);
+  const original = Object.fromEntries(stored.map((item) => item.split(";")[0].split("=")));
+  const cookieHeader = (values) => Object.entries(values).map(([name, value]) => `${name}=${value}`).join("; ");
+  const restarted = createDiaryServer(settings);
+  t.after(() => close(restarted));
+  const resumed = await listen(restarted);
+  const bad = { ...original, "__Host-diary-browser": "A" + original["__Host-diary-browser"].slice(1) };
+  if (bad["__Host-diary-browser"] === original["__Host-diary-browser"])
+    bad["__Host-diary-browser"] = "B" + original["__Host-diary-browser"].slice(1);
+  const tampered = await realFetch(resumed + "/api/mmis/session", { headers: { Cookie: cookieHeader(bad) } });
+  assert.equal((await tampered.json()).connected, false);
+
+  const headers = { Cookie: cookieHeader(original) };
+  const account = await realFetch(resumed + "/api/mmis/session", { headers });
+  assert.equal((await account.json()).connected, true);
+  const start = await realFetch(resumed + "/auth/mmis/start?provider=eatk", { headers, redirect: "manual" });
+  assert.equal(start.status, 303);
+  assert.equal(start.headers.get("location"), "/");
+  tokenExpired = true;
+  const results = await Promise.all([1, 2].map(() => realFetch(resumed + "/api/mmis/grades", { headers })));
+  assert.ok(results.every((result) => result.status === 200));
+  assert.equal(refreshes, 1);
+  const renewed = { ...original, ...Object.fromEntries(results[0].headers.getSetCookie()
+    .map((item) => item.split(";")[0].split("="))) };
+  const restartedAgain = createDiaryServer(settings);
+  t.after(() => close(restartedAgain));
+  const resumedAgain = await listen(restartedAgain);
+  const refreshed = await realFetch(resumedAgain + "/api/mmis/grades", { headers: { Cookie: cookieHeader(renewed) } });
+  assert.equal(refreshed.status, 200);
+  assert.equal(refreshes, 1);
+  const logout = await realFetch(resumedAgain + "/auth/mmis/logout", {
+    method: "POST", headers: { Cookie: cookieHeader(renewed), Origin: settings.DIARY_ORIGIN },
+  });
+  assert.equal(logout.status, 204);
+  assert.equal(logout.headers.getSetCookie().length, 4);
+  assert.ok(logout.headers.getSetCookie().every((item) => item.includes("Max-Age=0;")));
+  const signedOut = await realFetch(resumedAgain + "/api/mmis/session", { headers: { Cookie: cookieHeader(renewed) } });
+  assert.equal((await signedOut.json()).connected, false);
+  tokenExpired = false;
+  sessionRevoked = false;
 });
 
 test("password login rejects requests without matching browser state", async () => {
