@@ -132,7 +132,17 @@ class Smoke(unittest.TestCase):
             page.set_viewport_size({"width": width, "height": 850})
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         page.evaluate("navigator.serviceWorker.ready")
-        page.wait_for_function("Boolean(navigator.serviceWorker.controller)")
+        self.assertTrue(page.evaluate("""async () => {
+            const worker = navigator.serviceWorker;
+            if (worker.controller) return true;
+            return await new Promise((resolve) => {
+                const timer = setTimeout(() => resolve(false), 5000);
+                worker.addEventListener("controllerchange", () => {
+                    clearTimeout(timer);
+                    resolve(Boolean(worker.controller));
+                }, {once: true});
+            });
+        }"""))
         self.context.set_offline(True)
         page.reload()
         expect(page.locator(".lesson")).to_have_count(5)
