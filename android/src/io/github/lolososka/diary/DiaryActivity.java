@@ -1,11 +1,20 @@
 package io.github.lolososka.diary;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -14,9 +23,11 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
-
-import org.json.JSONException;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -30,23 +41,34 @@ public final class DiaryActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
     private static final String START = "https://" + HOST + "/assets/index.html";
     private static final String MMIS = "http://82.194.246.66/Account/Login.aspx";
-    private static final String MMIS_RETURN = "io.github.lolososka.diary://mmis/return";
     private static final int PICK_FILE = 1;
     private static final int SAVE_FILE = 2;
     private WebView web;
     private MmisAccount mmisAccount;
+    private AlertDialog mmisDialog;
     private final ExecutorService mmisWorker = Executors.newSingleThreadExecutor();
     private ValueCallback<Uri[]> chooser;
     private byte[] pendingBackup;
+    private int insetTop, insetBottom, insetLeft, insetRight;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         mmisAccount = new MmisAccount(this);
         int background = Color.rgb(16, 16, 16);
-        getWindow().setStatusBarColor(background);
-        getWindow().setNavigationBarColor(background);
+        enableGlassSystemBars();
         web = new WebView(this);
         web.setBackgroundColor(background);
+        web.setVerticalScrollBarEnabled(false);
+        web.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets edges = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                setInsets(edges.top, edges.bottom, edges.left, edges.right);
+            } else {
+                setInsets(insets.getStableInsetTop(), insets.getStableInsetBottom(),
+                    insets.getStableInsetLeft(), insets.getStableInsetRight());
+            }
+            return insets;
+        });
         setContentView(web);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -55,13 +77,20 @@ public final class DiaryActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         web.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView view, String url) {
+                if (isStartPage(url)) applyWebInsets();
+            }
+
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
+                if ("http".equals(url.getScheme()))
+                    return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden",
+                        Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
                 if (!HOST.equals(url.getHost())) return null;
                 String path = url.getPath();
                 if (isLocal(url) && url.getEncodedQuery() == null
                         && MmisAccount.accepts(request.getMethod(), path))
-                    return mmisAccount.relay(request.getMethod(), path);
+                    return mmisAccount.relay(path);
                 if ("https".equals(url.getScheme()) && -1 == url.getPort() &&
                     "GET".equals(request.getMethod()) && path != null && path.startsWith("/assets/")) {
                     String file = path.substring("/assets/".length());
@@ -80,11 +109,6 @@ public final class DiaryActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
                 if (isStartPage(url.toString())) return false;
-                if (request.isForMainFrame() && request.hasGesture() && isLocal(url)
-                        && "/auth/mmis/start".equals(url.getPath())) {
-                    startMmisSignIn(url.getQueryParameter("provider"));
-                    return true;
-                }
                 if (request.isForMainFrame() && request.hasGesture() &&
                     !HOST.equals(url.getHost()) &&
                     ("https".equals(url.getScheme()) || MMIS.equals(url.toString()))) {
@@ -117,20 +141,51 @@ public final class DiaryActivity extends Activity {
         });
         web.addJavascriptInterface(new DiaryBridge(), "DiaryAndroid");
         web.loadUrl(START);
+        web.requestApplyInsets();
+    }
+
+    private void enableGlassSystemBars() {
+        Window window = getWindow();
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+        } else {
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+    }
+
+    private void setInsets(int top, int bottom, int left, int right) {
+        float density = getResources().getDisplayMetrics().density;
+        insetTop = (int) Math.ceil(top / density);
+        insetBottom = (int) Math.ceil(bottom / density);
+        insetLeft = (int) Math.ceil(left / density);
+        insetRight = (int) Math.ceil(right / density);
+        applyWebInsets();
+    }
+
+    private void applyWebInsets() {
+        if (!isStartPage(web.getUrl())) return;
+        web.evaluateJavascript("(()=>{const s=document.documentElement.style;"
+            + "s.setProperty('--android-top','" + insetTop + "px');"
+            + "s.setProperty('--android-bottom','" + insetBottom + "px');"
+            + "s.setProperty('--android-left','" + insetLeft + "px');"
+            + "s.setProperty('--android-right','" + insetRight + "px');})()", null);
     }
 
     @Override protected void onResume() {
         super.onResume();
-        finishMmisSignIn();
-    }
-
-    @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        if (Intent.ACTION_VIEW.equals(intent.getAction()) && MMIS_RETURN.equals(intent.getDataString()))
-            finishMmisSignIn();
+        if (web != null && isStartPage(web.getUrl()))
+            web.evaluateJavascript("globalThis.diaryMmisResume?.()", null);
     }
 
     @Override protected void onDestroy() {
+        if (mmisDialog != null) mmisDialog.dismiss();
         mmisWorker.shutdownNow();
         super.onDestroy();
     }
@@ -139,34 +194,101 @@ public final class DiaryActivity extends Activity {
         return "https".equals(url.getScheme()) && HOST.equals(url.getHost()) && url.getPort() == -1;
     }
 
-    private void startMmisSignIn(String provider) {
-        mmisWorker.execute(() -> {
-            try {
-                Uri url = mmisAccount.prepare(provider);
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed() || !isStartPage(web.getUrl())) return;
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE));
-                    } catch (ActivityNotFoundException error) {
-                        toast("Браузер недоступен");
-                    }
-                });
-            } catch (IOException | JSONException error) {
-                runOnUiThread(() -> toast("Не удалось начать вход через ММИС"));
-            }
-        });
+    private EditText loginField(String hint, int inputType, String autofillHint, int limit) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setInputType(inputType);
+        field.setSingleLine(true);
+        field.setFilters(new InputFilter[] { new InputFilter.LengthFilter(limit) });
+        if (autofillHint != null) field.setAutofillHints(autofillHint);
+        field.setSaveEnabled(false);
+        return field;
     }
 
-    private void finishMmisSignIn() {
-        mmisWorker.execute(() -> {
-            try {
-                if (mmisAccount.complete()) runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed() && isStartPage(web.getUrl()))
-                        web.evaluateJavascript("globalThis.diaryMmisSignedIn?.()", null);
-                });
-            } catch (IOException | JSONException ignored) {
-                // A later return to Diary can retry while the confirmation is still valid.
+    private void showMmisSignIn() {
+        if (isFinishing() || isDestroyed() || !isStartPage(web.getUrl()) || mmisDialog != null) return;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int padding = Math.round(24 * getResources().getDisplayMetrics().density);
+        form.setPadding(padding, padding / 2, padding, 0);
+        TextView status = new TextView(this);
+        status.setText("Вход в ММИС ЕАТК. Пароль передаётся по HTTP без шифрования.");
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        EditText username = loginField("Логин", InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, View.AUTOFILL_HINT_USERNAME, 200);
+        EditText password = loginField("Пароль", InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_VARIATION_PASSWORD, View.AUTOFILL_HINT_PASSWORD, 200);
+        EditText code = loginField("Код подтверждения", InputType.TYPE_CLASS_NUMBER, null, 20);
+        code.setVisibility(View.GONE);
+        form.addView(status);
+        form.addView(username);
+        form.addView(password);
+        form.addView(code);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("ММИС ЕАТК")
+            .setView(form).setPositiveButton("Войти", null)
+            .setNegativeButton("Отмена", null).create();
+        dialog.setOnDismissListener(ignored -> {
+            password.getText().clear();
+            code.getText().clear();
+            mmisDialog = null;
+        });
+        mmisDialog = dialog;
+        dialog.show();
+        Button submit = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Button cancel = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        submit.setOnClickListener(v -> {
+            String login = username.getText().toString().trim();
+            String secret = password.getText().toString();
+            String otp = code.getText().toString().trim();
+            if (login.isEmpty() || secret.isEmpty()) {
+                status.setText("Введи логин и пароль ММИС.");
+                return;
             }
+            if (code.getVisibility() == View.VISIBLE && otp.isEmpty()) {
+                status.setText("Введи код подтверждения ММИС.");
+                return;
+            }
+            password.getText().clear();
+            code.getText().clear();
+            submit.setEnabled(false);
+            cancel.setEnabled(false);
+            form.setEnabled(false);
+            username.setEnabled(false);
+            password.setEnabled(false);
+            code.setEnabled(false);
+            dialog.setCancelable(false);
+            status.setText("Подключаюсь к ММИС…");
+            mmisWorker.execute(() -> {
+                try {
+                    mmisAccount.signIn(login, secret, otp);
+                    runOnUiThread(() -> {
+                        if (!dialog.isShowing() || isFinishing() || isDestroyed()) return;
+                        dialog.dismiss();
+                        if (isStartPage(web.getUrl()))
+                            web.evaluateJavascript("globalThis.diaryMmisSignedIn?.()", null);
+                    });
+                } catch (Exception error) {
+                    MmisAccount.LoginFailure rejected = error instanceof MmisAccount.LoginFailure
+                        ? (MmisAccount.LoginFailure) error : null;
+                    runOnUiThread(() -> {
+                        if (!dialog.isShowing() || isFinishing() || isDestroyed()) return;
+                        status.setText(rejected == null ? "Не удалось подключиться к ММИС. Попробуй ещё раз."
+                            : rejected.getMessage() + (rejected.needsCode ? " Введи пароль ещё раз." : ""));
+                        boolean needsCode = rejected != null && rejected.needsCode
+                            || code.getVisibility() == View.VISIBLE;
+                        code.setVisibility(needsCode ? View.VISIBLE : View.GONE);
+                        submit.setEnabled(true);
+                        cancel.setEnabled(true);
+                        form.setEnabled(true);
+                        username.setEnabled(true);
+                        password.setEnabled(true);
+                        code.setEnabled(true);
+                        dialog.setCancelable(true);
+                        password.requestFocus();
+                    });
+                }
+            });
         });
     }
 
@@ -193,6 +315,28 @@ public final class DiaryActivity extends Activity {
     }
 
     public final class DiaryBridge {
+        @JavascriptInterface public void setLightSystemBars(boolean light) {
+            runOnUiThread(() -> {
+                if (!isStartPage(web.getUrl()) || isDestroyed()) return;
+                Window window = getWindow();
+                if (Build.VERSION.SDK_INT >= 30) {
+                    WindowInsetsController controller = window.getInsetsController();
+                    int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    if (controller != null) controller.setSystemBarsAppearance(light ? flags : 0, flags);
+                } else {
+                    View decor = window.getDecorView();
+                    int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    int current = decor.getSystemUiVisibility();
+                    decor.setSystemUiVisibility(light ? current | flags : current & ~flags);
+                }
+            });
+        }
+
+        @JavascriptInterface public void signInMmis() {
+            runOnUiThread(() -> showMmisSignIn());
+        }
+
         @JavascriptInterface public boolean openMmis() {
             Intent launch = getPackageManager().getLaunchIntentForPackage("mmis.mobile");
             if (launch == null) return false;
