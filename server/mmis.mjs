@@ -233,23 +233,32 @@ function mmisGradebook(result) {
   if (rows.length > 2000) throw new Error("MMIS gradebook exceeds limit.");
   const subjects = new Map();
   for (const row of rows) {
-    if (!row || typeof row.dis !== "string") throw new Error("Invalid MMIS grade row.");
-    const number = row.markNumber;
-    if (!Number.isInteger(number) || number === 0) continue;
-    const key = row.dis.trim();
+    if (typeof row?.dis !== "string") continue;
+    const number = Number(row.markNumber);
+    const numeric = Number.isInteger(number) && number >= 2 && number <= 5;
+    const label = typeof row.mark === "string" ? row.mark.trim().slice(0, 40) : "";
+    if (!numeric && (!label || /^[-–—0]+$/.test(label))) continue;
+    const key = row.dis.trim().slice(0, 160);
     if (!key) continue;
     let date = null;
     if (typeof row.date === "string" && row.date.trim()) {
       const match = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(row.date.trim());
-      if (!match) throw new Error("Invalid MMIS grade date.");
-      date = `${match[3]}-${match[2]}-${match[1]}`;
+      const iso = /^(\d{4}-\d{2}-\d{2})(?:[T ].*)?$/.exec(row.date.trim());
+      const candidate = match ? `${match[3]}-${match[2]}-${match[1]}` : iso?.[1];
+      if (candidate) {
+        const parsed = new Date(candidate + "T12:00:00Z");
+        if (Number.isFinite(+parsed) && parsed.toISOString().slice(0, 10) === candidate) date = candidate;
+      }
     }
-    if (!subjects.has(key)) subjects.set(key, { subject: key, teacher: row.teacherName || "", marks: [] });
+    const teacher = typeof row.teacherName === "string" ? row.teacherName.trim().slice(0, 160) : "";
+    const kind = typeof row.controlForm === "string" ? row.controlForm.trim().slice(0, 80) : "";
+    if (!subjects.has(key)) subjects.set(key, { subject: key, teacher, marks: [] });
     subjects.get(key).marks.push({
-      value: number >= 2 && number <= 5 ? number : null,
-      label: number >= 2 && number <= 5 ? "" : String(row.mark || "Зачёт"),
+      value: numeric ? number : null,
+      label: numeric ? "" : label,
       date,
-      kind: row.controlForm || "",
+      kind,
+      teacher,
     });
   }
   return normalizeGrades([...subjects.values()]);
@@ -761,7 +770,8 @@ export function createDiaryServer(settings) {
           : /^text\/csv(?:\s*;|$)/i;
         if (!destination) return reply(res, 503, "Выгрузка ещё не подключена.");
         const response = await fetchForSession(session, destination, format);
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401 ||
+            (response.status === 403 && !(grades && session.provider.mode === "password"))) {
           removeSession(id, session);
           if (!apkId) res.setHeader("Set-Cookie", clearBrowserSession());
           return reply(res, 401, "Доступ истёк. Войди через MMIS ещё раз.");

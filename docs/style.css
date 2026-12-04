@@ -19,6 +19,8 @@
   color-scheme: dark;
   scroll-padding-bottom: calc(100px + env(safe-area-inset-bottom));
   --bg: #101010;
+  --edge-tint: #101010e6;
+  --edge-fade: #10101038;
   --panel: #1b1b1b;
   --fg: #f4f4f4;
   --muted: #a9a9a9;
@@ -35,6 +37,8 @@
 html.light {
   color-scheme: light;
   --bg: #f4f4f4;
+  --edge-tint: #f4f4f4e6;
+  --edge-fade: #f4f4f438;
   --panel: #fff;
   --fg: #181818;
   --muted: #606060;
@@ -828,12 +832,7 @@ textarea {
   --inset-bottom: max(var(--android-bottom, 0px), env(safe-area-inset-bottom, 0px));
   --inset-left: max(var(--android-left, 0px), env(safe-area-inset-left, 0px));
   --inset-right: max(var(--android-right, 0px), env(safe-area-inset-right, 0px));
-  --system-glass-tint: #10101063;
   scroll-padding-bottom: calc(100px + var(--inset-bottom));
-}
-
-.light {
-  --system-glass-tint: #f4f4f49e;
 }
 
 .app {
@@ -855,23 +854,22 @@ textarea {
   inset-inline: 0;
   z-index: 8;
   pointer-events: none;
-  background: var(--system-glass-tint);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: linear-gradient(var(--edge-direction),
+    var(--edge-tint) 0%, var(--edge-fade) var(--edge-inset), transparent 100%);
 }
 
 .system-glass-top {
   top: 0;
-  height: var(--inset-top);
+  --edge-direction: to bottom;
+  --edge-inset: var(--inset-top);
+  height: calc(var(--inset-top) + clamp(0px, var(--inset-top), 28px));
 }
 
 .system-glass-bottom {
   bottom: 0;
-  height: var(--inset-bottom);
-}
-
-.no-glass .system-glass {
-  backdrop-filter: none;
+  --edge-direction: to top;
+  --edge-inset: var(--inset-bottom);
+  height: calc(var(--inset-bottom) + clamp(0px, var(--inset-bottom), 28px));
 }
 
 .home-view {
@@ -980,7 +978,6 @@ textarea {
 .week .day.off { color: #b1ddbf; background: #588d6340; }
 .week .day.four { color: #e8d69c; background: #c3a04d29; }
 .week .day.four small { color: inherit; }
-.week .day.listed .pair-count { color: var(--blue); }
 .light .week .day.short { color: #365b89; background: #88aade37; }
 .light .week .day.off { color: #366648; background: #83b89439; }
 .light .week .day.four { color: #766020; background: #eed67b45; }
@@ -1201,9 +1198,22 @@ html::-webkit-scrollbar, body::-webkit-scrollbar,
 
 .profile-grade > span:first-child { display: grid; gap: 3px; overflow-wrap: anywhere; }
 .profile-grade strong { font-size: 13px; }
-.profile-grade .grade { flex-shrink: 0; }
+.profile-grade .grade {
+  height: auto;
+  min-height: 39px;
+  max-width: 46%;
+  padding-block: 4px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.profile-grade .grade.blue { font-size: 13px; }
 .profile-grade-list { display: grid; gap: 6px; }
 .profile-grades .bar { flex-wrap: wrap; }
+.profile-grade-status:empty { margin: 0; }
+.profile-lesson-marks { margin: 12px 0 8px; font-size: 15px; }
+.gradebook-filter { margin-bottom: 8px; }
+.gradebook-more { display: block; margin: 12px auto 0; }
+.gradebook-more[hidden] { display: none; }
 .profile-metric dd { overflow-wrap: anywhere; }
 .profile-metric dt { overflow-wrap: anywhere; }
 .install-link {

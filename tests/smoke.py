@@ -132,7 +132,17 @@ class Smoke(unittest.TestCase):
             page.set_viewport_size({"width": width, "height": 850})
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         page.evaluate("navigator.serviceWorker.ready")
-        page.wait_for_function("Boolean(navigator.serviceWorker.controller)")
+        self.assertTrue(page.evaluate("""async () => {
+            const worker = navigator.serviceWorker;
+            if (worker.controller) return true;
+            return await new Promise((resolve) => {
+                const timer = setTimeout(() => resolve(false), 5000);
+                worker.addEventListener("controllerchange", () => {
+                    clearTimeout(timer);
+                    resolve(Boolean(worker.controller));
+                }, {once: true});
+            });
+        }"""))
         self.context.set_offline(True)
         page.reload()
         expect(page.locator(".lesson")).to_have_count(5)
@@ -215,20 +225,16 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Предыдущая неделя").click()
         expect(page.locator('.week [data-date="2026-11-30"]')).to_have_attribute("aria-pressed", "true")
 
-    def test_android_guest_picks_group_and_login_opens_personal_mode(self):
+    def test_android_requires_login_even_for_a_former_guest(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
         self.addCleanup(context.close)
         context.add_init_script("window.DiaryAndroid = { signInMmis() { window.loginOpened = true; } };")
+        context.add_init_script("""localStorage.setItem("diary.guest.group",
+            JSON.stringify({id: 123, name: "Учебная группа", dates: ["2026-12-03"]}));""")
         page = context.new_page()
         page.clock.install(time="2026-12-03T11:00:00Z")
         session = {"connected": False}
         page.route("**/api/mmis/session", lambda route: route.fulfill(json=session))
-        page.route("**/api/mmis/catalog/group", lambda route: route.fulfill(json={"items": [
-            {"id": 123, "name": "Учебная группа", "source": "group"},
-        ]}))
-        page.route("**/api/mmis/public-dates/123", lambda route: route.fulfill(json={
-            "dates": ["2026-12-03", "2026-12-04"],
-        }))
         requests = []
         page.on("request", lambda request: requests.append(request.url))
         page.goto(self.origin + "/docs/")
@@ -236,21 +242,16 @@ class Smoke(unittest.TestCase):
         expect(entry).to_be_visible()
         entry.get_by_role("button", name="Войти в ММИС").click()
         self.assertTrue(page.evaluate("window.loginOpened"))
-        page.get_by_role("button", name="Продолжить без аккаунта").click()
-        page.get_by_role("searchbox", name="Поиск группы").fill("учебная")
-        page.get_by_role("button", name="Учебная группа").click()
-        expect(page.get_by_text("Учебная дата ММИС", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Продолжить без аккаунта")).to_have_count(0)
+        page.keyboard.press("Escape")
+        expect(entry).to_be_visible()
         expect(page.locator("#flame")).to_be_hidden()
-        page.get_by_role("button", name="Вся неделя").click()
-        expect(page.locator('.week [data-date="2026-12-04"]')).to_contain_class("listed")
         page.reload()
-        expect(page.get_by_role("button", name="Учебная группа")).to_be_visible()
-        expect(entry).to_be_hidden()
-        page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.get_by_text("Оценки, пропуски и огонёк доступны после входа.")).to_be_visible()
+        expect(entry).to_be_visible()
         self.assertFalse(any(url.endswith(("/api/mmis/journal", "/api/mmis/grades")) for url in requests))
         session.update(connected=True, scope="a" * 64)
         page.evaluate("window.diaryMmisSignedIn()")
+        expect(entry).to_be_hidden()
         expect(page.get_by_role("heading", name="Дневник")).to_be_visible()
         expect(page.locator("#flame")).to_be_visible()
 
@@ -368,7 +369,7 @@ class Smoke(unittest.TestCase):
             "href", "https://github.com/lolososka/diary/releases/latest/download/Diary.apk")
         expect(page.get_by_role("button", name="Добавить на экран домой")).to_have_count(0)
 
-    def test_web_profile_opens_a_restored_android_journal(self):
+    def test_web_profile_uses_restored_gradebook_and_attendance(self):
         page = self.page
         page.get_by_role("button", name="Профиль", exact=True).click()
         page.get_by_role("button", name="Резервная копия").click()
@@ -378,16 +379,17 @@ class Smoke(unittest.TestCase):
                 "marks": [{"date": "2026-12-03", "subject": "Физика", "label": "5",
                            "teacher": "", "kind": "", "value": 5}],
                 "attendanceDays": {"2026-12-03": {"total": 4, "duty": 1}}},
+            "mmisGrades": {"at": "2026-12-03T11:00:00Z", "subjects": [
+                {"subject": "Физика", "marks": [{"label": "4", "value": 4}]},
+            ]},
         }}
         page.locator("#backupText").fill(json.dumps(backup, ensure_ascii=False))
         page.get_by_role("button", name="Восстановить из текста").click()
         page.locator("#confirmRestore").click()
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("5")
+        expect(page.locator(".profile-metric dd").first).to_have_text("4")
         expect(page.locator(".profile-metric dd").nth(1)).to_contain_text("25%")
-        page.get_by_role("button", name="Весь журнал").click()
-        expect(page.get_by_role("dialog", name="Журнал занятий")).to_be_visible()
-        expect(page.locator("#journal-list .grade")).to_have_text("5")
+        expect(page.get_by_role("region", name="Зачётная книжка").locator(".grade")).to_have_text("4")
 
     def test_account_ui_keeps_imports_with_the_signed_in_student(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
@@ -445,12 +447,9 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Получить данные").click()
         page.get_by_role("button", name="Синхронизировать", exact=True).click()
         expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
-        page.get_by_role("button", name="Главная", exact=True).click()
-        page.get_by_role("button", name="Оценки ММИС").click()
-        expect(page.get_by_label("Дисциплина")).to_have_value("0")
-        expect(page.get_by_role("dialog").locator(".grade.red")).to_have_text("2")
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        expect(page.locator(".profile-grade .grade.red")).to_have_text("2")
         self.assertEqual(grade_requests, ["a" * 64])
-        page.get_by_role("button", name="Закрыть", exact=True).click()
         page.get_by_role("button", name="Настройки", exact=True).click()
         page.get_by_role("button", name="Аккаунт MMIS").click()
         page.get_by_role("button", name="Выйти из Diary").click()
@@ -464,16 +463,16 @@ class Smoke(unittest.TestCase):
         page.reload()
         expect(page.get_by_role("button", name="Моё расписание")).to_be_visible()
         expect(page.get_by_text("Тест-101", exact=True)).to_have_count(0)
-        page.get_by_role("button", name="Оценки ММИС").click()
-        expect(page.get_by_role("dialog").locator(".grade-mm")).to_have_text("5")
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        expect(page.locator(".profile-grade .grade")).to_have_text("5")
         self.assertEqual(grade_requests, ["a" * 64, "b" * 64])
         account["scope"] = "a" * 64
         account["grades_available"] = False
         with page.expect_event("requestfailed", predicate=lambda request: request.url.endswith("/api/mmis/grades")):
             page.reload()
         expect(page.get_by_role("button", name="Тест-101")).to_be_visible()
-        page.get_by_role("button", name="Оценки ММИС").click()
-        expect(page.get_by_role("dialog").locator(".grade.red")).to_have_text("2")
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        expect(page.locator(".profile-grade .grade.red")).to_have_text("2")
     def test_connected_web_profile_and_schedule_use_the_account_copy(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
         self.addCleanup(context.close)
@@ -495,8 +494,10 @@ class Smoke(unittest.TestCase):
             "group": "Моя учебная группа",
             "lessons": [{"date": "2026-12-03", "number": 1, "name": "История", "room": "237"}],
         }))
+        gradebook_value = 4
         page.route("**/api/mmis/grades", lambda route: route.fulfill(headers=headers, json={
-            "subjects": [{"subject": "История", "marks": [{"value": 4, "date": "2026-12-03"}]}],
+            "subjects": [{"subject": "История", "marks": [{"value": gradebook_value, "date": "2026-12-03"}]},
+                         {"subject": "Физика", "marks": [{"value": None, "label": "Зачёт"}]}],
         }))
         page.route("**/api/mmis/journal", lambda route: route.fulfill(headers=headers, json={
             "complete": True, "marks": [
@@ -507,7 +508,8 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_role("button", name="Моя учебная группа")).to_be_visible()
         expect(page.locator(".lesson")).to_contain_text("История")
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("5")
+        expect(page.locator(".profile-metric dd").first).to_have_text("4")
+        expect(page.locator(".profile-grade .grade")).to_have_text(["4", "Зачёт"])
         expect(page.locator("#flame")).to_have_text("1")
         for width, height in [(320, 640), (430, 932), (768, 1024), (1366, 768)]:
             page.set_viewport_size({"width": width, "height": height})
@@ -517,8 +519,13 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_text("Источник · Расписание ММИС")).to_have_count(0)
         expect(page.locator(".lesson .grade")).to_have_text("5")
         page.get_by_role("button", name="Профиль", exact=True).click()
-        page.get_by_role("button", name="Весь журнал").click()
-        expect(page.get_by_role("dialog", name="Журнал занятий")).to_be_visible()
+        page.get_by_label("Дисциплина").select_option("История")
+        expect(page.locator(".profile-grade .grade")).to_have_text(["4"])
+        gradebook_value = 3
+        page.get_by_role("button", name="Обновить", exact=True).click()
+        expect(page.locator(".profile-grade .grade")).to_have_text(["3"])
+        expect(page.locator(".profile-metric dd").first).to_have_text("3")
+        expect(page.get_by_role("button", name="Весь журнал")).to_have_count(0)
 
     def test_hosted_browser_asks_for_login_only_when_signed_out(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
@@ -540,6 +547,7 @@ class Smoke(unittest.TestCase):
 
         context.route(self.origin + "/docs/**", inject_account_page)
         context.route("**/api/mmis/session", session)
+        context.add_init_script('localStorage.setItem("diary.web.guest", "yes");')
         page = context.new_page()
         with page.expect_request("**/api/mmis/session"):
             page.goto(self.origin + "/docs/")
@@ -548,12 +556,12 @@ class Smoke(unittest.TestCase):
         expect(entry.get_by_role("link", name="Войти в ММИС")).to_have_attribute("href", "/auth/mmis/start?provider=eatk")
         # A cold-start request may still be pending when the sign-in choice opens.
         self.assertEqual(len(initial_request), 1)
-        entry.get_by_role("button", name="Продолжить без аккаунта").click()
+        expect(entry.get_by_role("button", name="Продолжить без аккаунта")).to_have_count(0)
         initial_request[0].fulfill(json={"connected": False, "providers": [{"id": "eatk", "name": "ЕАТК"}]})
-        expect(page.get_by_role("heading", name="Поиск расписания")).to_be_visible()
+        expect(entry).to_be_visible()
         with page.expect_response("**/api/mmis/session"):
             page.reload()
-        expect(entry).to_be_hidden()
+        expect(entry).to_be_visible()
 
         connected = True
         page.close()
@@ -596,9 +604,7 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_role("button", name="Вся неделя")).to_be_visible()
         expect(page.locator(".lesson").filter(has_text="Физика").locator(".grade")).to_have_text("5")
         expect(page.locator(".lesson").filter(has_text="История").locator(".grade")).to_have_text(["—", "—"])
-        page.get_by_role("button", name="Журнал занятий").click()
-        expect(page.get_by_role("dialog").locator(".grade")).to_have_text(["5", "4"])
-        page.get_by_role("button", name="Закрыть", exact=True).click()
+        expect(page.get_by_role("button", name="Журнал занятий")).to_have_count(0)
         page.get_by_role("button", name="Вся неделя").click()
         expect(page.get_by_role("button", name="Добавить пару")).to_have_count(0)
         expect(page.locator('[data-date="2026-12-04"].off .pair-count')).to_have_text("0")
@@ -618,8 +624,9 @@ class Smoke(unittest.TestCase):
         attendance["2026-11-25"]["ok"] = 1
         attendance["2026-12-03"] = {"total": 4, "duty": 2}
         page.route("**/api/mmis/session", lambda route: route.fulfill(json={
-            "connected": True, "scope": scope, "schedule": True, "grades": False,
+            "connected": True, "scope": scope, "schedule": True, "grades": True,
         }))
+        page.route("**/api/mmis/grades", lambda route: route.fulfill(status=502))
         page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers=account_headers, json={
             "group": "Моя группа", "lessons": [{"date": "2026-12-03", "number": 1, "name": "Физика"}],
         }))
@@ -649,11 +656,13 @@ class Smoke(unittest.TestCase):
         expect(flame).to_have_attribute("data-tier", "paused")
         expect(flame).to_have_text("8")
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("4,5")
+        expect(page.locator(".profile-metric dd").first).to_have_text("—")
         expect(page.locator(".profile-metric dd").nth(1)).to_contain_text("10%")
         expect(page.locator(".profile-metric dd").nth(2)).to_contain_text("1")
+        expect(page.get_by_role("heading", name="Оценки за занятия")).to_be_visible()
+        expect(page.get_by_text("ММИС не отдал зачётку.", exact=False)).to_be_visible()
         expect(page.locator(".profile-grade .grade")).to_have_text(["5", "4"])
-        expect(page.get_by_text("Загружена часть журналов · 9 из 10.")).to_be_visible()
+        expect(page.get_by_text("по доступным данным", exact=False)).to_be_visible()
         flame.click()
         expect(page.get_by_text("Твой огонёк потух, но не погас")).to_be_visible()
         page.get_by_role("button", name="Поиск", exact=True).click()
@@ -722,9 +731,9 @@ class Smoke(unittest.TestCase):
             page.evaluate("window.diaryMmisResume()")
         self.assertEqual(requests.count("journal"), 1)
 
-        page.get_by_role("button", name="Журнал занятий").click()
+        page.clock.fast_forward(10 * 60_000)
         with page.expect_response("**/api/mmis/journal"):
-            page.get_by_role("button", name="Обновить", exact=True).click()
+            page.evaluate("window.diaryMmisResume()")
         self.assertEqual(requests.count("journal"), 2)
 
     def test_import_grades_without_an_mmis_account(self):
@@ -745,10 +754,10 @@ class Smoke(unittest.TestCase):
         expect(dialog.locator(".grade.red")).to_have_text("2")
         expect(dialog.locator(".grade.blue")).to_have_text("—")
         page.reload()
+        page.get_by_role("button", name="Настройки", exact=True).click()
         page.get_by_role("button", name="Импортированные оценки").click()
         expect(dialog.get_by_text("Иванова Анна")).to_be_visible()
         page.get_by_role("button", name="Закрыть", exact=True).click()
-        page.get_by_role("button", name="Настройки", exact=True).click()
         page.get_by_role("button", name="Импорт оценок").click()
         page.get_by_label("Файл оценок").set_input_files({
             "name": "marks.json", "mimeType": "application/json",
