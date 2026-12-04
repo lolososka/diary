@@ -1158,6 +1158,7 @@ html::-webkit-scrollbar, body::-webkit-scrollbar,
 }
 .catalog-detail { display: block; margin-top: 3px; }
 .empty-actions { justify-content: center; flex-wrap: wrap; }
+.web-login { display: inline-flex; align-items: center; text-decoration: none; }
 
 .profile-metrics {
   display: grid;

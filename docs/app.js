@@ -5,6 +5,7 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
+const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/?mmis=account";
 const VERSION = "1.1.12";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
@@ -80,6 +81,8 @@ const dateFormats = new Map();
 const journalDays = new WeakMap();
 const attendanceCache = new WeakMap();
 const main = $("#main");
+const webLoginLink = (style = "secondary") =>
+  `<a class="${style} web-login" href="${MMIS_WEB_LOGIN}">Войти в ММИС</a>`;
 const daykey = (d) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
   today = () => new Date(),
@@ -292,7 +295,8 @@ function updateMmisScreen(section) {
     if (journalChanged) renderFlame();
     if ((tab === "home" && (journalChanged || scheduleChanged || gradesChanged)) ||
         (tab === "schedule" && !viewedSchedule && (scheduleChanged || journalChanged)) ||
-        (tab === "profile" && journalChanged) || (tab === "search" && scheduleChanged))
+        (tab === "profile" && (journalChanged || (gradesChanged && !store.mmisJournal))) ||
+        (tab === "search" && scheduleChanged))
       renderCurrentScreen();
   });
 }
@@ -344,7 +348,8 @@ function renderSchedule(keepWeek = false) {
           : guestPublicGroup()
           ? `<div class="empty">${icon("calendar")}<p>${guestDates.has(daykey(date)) ? "Учебная дата ММИС" : "Пары не загружены"}</p><p class="note">Для просмотра пар войди в ММИС или импортируй расписание.</p><div class="actions"><button class="primary" data-action="mmisDirectLogin">Войти в ММИС</button><button class="secondary" data-action="importData">Импорт CSV</button></div></div>`
           : `<div class="empty">${icon("calendar")}<p>Расписание не добавлено</p>${browserApp && isHome
-            ? '<div class="actions empty-actions"><button class="primary" data-action="search">Выбрать группу</button><button class="secondary" data-action="importData">Импорт CSV</button></div>'
+            ? `<div class="actions empty-actions"><button class="primary" data-action="search">Выбрать группу</button><button class="secondary" data-action="importData">Импорт CSV</button>
+                ${hasMmisAccount ? (!currentMmisSession?.connected ? '<button class="secondary" data-action="mmisAccount">Войти в ММИС</button>' : "") : webLoginLink()}</div>`
             : '<p class="note">Можно внести пары вручную или отметить день свободным.</p><button class="secondary" data-action="markFree">Нет пар</button>'}</div>`
         : `<div class="empty">${icon("coffee")}<p>Нет пар</p></div>`;
   const entries = browsing ? ls.map((lesson) => ({ lesson })) : visibleLessons(ls);
@@ -375,7 +380,7 @@ function renderSchedule(keepWeek = false) {
   html += `${isMmisGroup || browsing ? "" : `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>`}${source && (!isHome || !isMmisGroup) ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
   if (!guestMode && tab === "home" && (currentMmisSession?.grades || store.mmisGrades))
     html += `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>${directMmis ? "Зачётная книжка" : "Оценки ММИС"}</span>${icon("right")}</button>`;
-  if (!guestMode && tab === "home" && (currentMmisSession?.schedule || store.mmisJournal))
+  if (!guestMode && tab === "home" && ((directMmis && currentMmisSession?.schedule) || store.mmisJournal))
     html += `<button class="setting setting-action" data-action="mmisJournal">${icon("book")}<span>Журнал занятий</span>${icon("right")}</button>`;
   if (!guestMode && tab === "home" && store.importedGrades)
     html += `<button class="setting setting-action" data-action="importedGrades">${icon("book")}<span>Импортированные оценки</span>${icon("right")}</button>`;
@@ -617,7 +622,7 @@ function renderProfile() {
   const journal = store.mmisJournal;
   const stats = attendanceStats(journal);
   const imported = !currentMmisSession?.connected && !journal && store.importedGrades;
-  const gradebook = !currentMmisSession?.connected && !journal && (store.mmisGrades || imported);
+  const gradebook = !journal && (!directMmis || !currentMmisSession?.connected) && (store.mmisGrades || imported);
   const marks = journal?.marks.filter((mark) => !mark.attendance) ??
     gradebook?.subjects?.flatMap(({ subject, marks }) => marks.map((mark) => ({ ...mark, subject })))
       .sort((a, b) => (b.date || "").localeCompare(a.date || "")) ?? [];
@@ -643,12 +648,12 @@ function renderProfile() {
         <strong>${esc(mark.subject)}</strong>
         ${mark.date ? `<small class="muted">${esc(fmt(new Date(mark.date + "T12:00:00"), { day: "numeric", month: "short" }))}</small>` : ""}</span>
         <span class="grade ${mark.value === 2 ? "red" : ""}">${esc(mark.label || mark.value)}</span></div>`).join("") :
-        `<p class="note">${journal ? "В журнале пока нет оценок." : currentMmisSession?.schedule ?
+        `<p class="note">${journal ? "В журнале пока нет оценок." : directMmis && currentMmisSession?.schedule ?
           "Журнал занятий ещё загружается." : hasMmisAccount ? "Подключи ММИС, чтобы загрузить журнал." :
           "Добавь оценки из файла или восстанови копию Diary."}</p>
-        ${currentMmisSession?.schedule ? '<button class="secondary" data-action="mmisJournal">Журнал занятий</button>' :
+        ${directMmis && currentMmisSession?.schedule ? '<button class="secondary" data-action="mmisJournal">Журнал занятий</button>' :
           hasMmisAccount ? '<button class="secondary" data-action="mmisAccount">Аккаунт ММИС</button>' :
-          '<div class="actions"><button class="secondary" data-action="importGrades">Импорт оценок</button><button class="secondary" data-action="backup">Резервная копия</button></div>'}`}
+          `<div class="actions">${browserApp ? webLoginLink() : ""}<button class="secondary" data-action="importGrades">Импорт оценок</button><button class="secondary" data-action="backup">Резервная копия</button></div>`}`}
     </section>`;
 }
 
@@ -701,7 +706,8 @@ function renderSettings() {
     ${toggle("windows", "coffee", "Показывать окна")}
     ${action("users", "Моя группа", "groups", esc(group().name))}
     <h2 class="section">Данные MMIS</h2>
-    ${hasMmisAccount ? action("users", "Аккаунт MMIS", "mmisAccount") : ""}
+    ${hasMmisAccount ? action("users", "Аккаунт MMIS", "mmisAccount") :
+      browserApp ? link(MMIS_WEB_LOGIN, "Аккаунт ММИС") : ""}
     ${browserApp && !standalone() ? action("plus", "Добавить на экран домой", "installWeb") : ""}
     ${action("book", "Открыть приложение ММИС", "openMmis")}
     ${action("sync", "Синхронизация по HTTPS", "sync", store.syncUrl ? "" : "Источник не настроен")}
@@ -752,7 +758,7 @@ if (browserApp) {
 async function mmisSession() {
   const response = await fetch("/api/mmis/session", {
     cache: "no-store",
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(directMmis ? 10_000 : 65_000),
   });
   if (!response.ok) throw new Error("Не удалось проверить вход через MMIS.");
   return activateMmisSession(await response.json());
@@ -888,15 +894,16 @@ function refreshMmisData(session) {
     automaticRefreshAt.set(section, now);
     fetchLatest(session).catch(() => {});
   }
-  if (!directMmis) {
+  if (!directMmis && !session.schedule) {
     if (session.grades) refreshMmisGrades(session).catch(() => {});
     return;
   }
   if (session.grades) refresh("grades", store.mmisGrades, 5, refreshMmisGrades);
   if (session.schedule) {
     refresh("schedule", store.mmisSchedule, 5, refreshMmisSchedule);
-    refresh("journal", store.mmisJournal?.attendanceDays && store.mmisJournal,
-      store.mmisJournal?.complete ? 15 : 5, refreshMmisJournal);
+    if (directMmis)
+      refresh("journal", store.mmisJournal?.attendanceDays && store.mmisJournal,
+        store.mmisJournal?.complete ? 15 : 5, refreshMmisJournal);
   }
 }
 
@@ -1167,7 +1174,7 @@ async function fetchMmisGrades(session, signal) {
     signal,
   });
   if (response.status === 401) {
-    if (directMmis && !signal.aborted && storageKey === accountKey)
+    if (!signal.aborted && storageKey === accountKey)
       await mmisSession();
     return null;
   }
@@ -1185,7 +1192,7 @@ async function fetchMmisGrades(session, signal) {
   if (saved) {
     const firstGrades = !store.mmisGrades;
     store = next;
-    if (firstGrades) updateMmisScreen("grades");
+    if (firstGrades || tab === "profile") updateMmisScreen("grades");
   }
   return { marks, saved };
 }
@@ -1240,7 +1247,7 @@ async function mmisAccountDialog() {
         `<button class="setting setting-action" data-action="mmisGrades">${icon("book")}<span>${directMmis ? "Зачётная книжка" : "Оценки ММИС"}</span>${icon("right")}</button>`,
       );
     }
-    if (session.schedule || store.mmisJournal)
+    if ((directMmis && session.schedule) || store.mmisJournal)
       actions.insertAdjacentHTML("beforebegin", `<button class="setting setting-action" data-action="mmisJournal">${icon("book")}<span>Журнал занятий</span>${icon("right")}</button>`);
     actions.innerHTML = `<div class="actions">${session.csv ? '<button type="button" class="primary" id="mmis-account-sync">Получить данные</button>' : ""}
       ${session.schedule ? '<button type="button" class="primary" id="mmis-account-schedule">Обновить расписание</button>' : ""}
