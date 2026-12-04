@@ -1566,7 +1566,9 @@ function finishNavGesture(event, commit) {
 
 navGlass.addEventListener("pointerup", (event) => finishNavGesture(event, true));
 navGlass.addEventListener("pointercancel", (event) => finishNavGesture(event, false));
-navGlass.addEventListener("lostpointercapture", (event) => finishNavGesture(event, false));
+navGlass.addEventListener("lostpointercapture", (event) => {
+  if (event.target === navGlass) finishNavGesture(event, false);
+});
 navGlass.addEventListener("pointerleave", (event) => {
   if (!navGesture?.dragging) finishNavGesture(event, false);
 });

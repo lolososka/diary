@@ -124,11 +124,17 @@ class Smoke(unittest.TestCase):
         home = page.get_by_role("button", name="Главная", exact=True).bounding_box()
         groups = page.get_by_role("button", name="Группы", exact=True).bounding_box()
         y = home["y"] + home["height"] / 2
-        page.mouse.move(home["x"] + home["width"] / 2, y)
-        page.mouse.down()
-        page.mouse.move(groups["x"] + groups["width"] / 2, y, steps=8)
+        start = home["x"] + home["width"] / 2
+        end = groups["x"] + groups["width"] / 2
+        input = self.context.new_cdp_session(page)
+        input.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
+        input.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": start, "y": y}]})
+        for step in range(1, 9):
+            input.send("Input.dispatchTouchEvent", {
+                "type": "touchMove", "touchPoints": [{"x": start + (end - start) * step / 8, "y": y}],
+            })
         expect(page.locator(".nav")).to_have_class("nav glass nav-held nav-dragging")
-        page.mouse.up()
+        input.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
         expect(page.get_by_role("heading", name="Группы", level=1, exact=True)).to_be_visible()
         expect(page.get_by_role("button", name="Группы", exact=True)).to_have_attribute("aria-current", "page")
 
