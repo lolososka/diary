@@ -7,7 +7,9 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.Bundle;
+import android.util.SizeF;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -17,7 +19,10 @@ import org.json.JSONObject;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 
 public final class ScheduleWidget extends AppWidgetProvider {
     static final String OPEN = "io.github.lolososka.diary.OPEN_SCHEDULE_WIDGET";
@@ -101,6 +106,22 @@ public final class ScheduleWidget extends AppWidgetProvider {
     }
 
     private static RemoteViews render(Context context, Agenda agenda, Bundle options, int id) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            ArrayList<SizeF> sizes = options.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES);
+            if (sizes != null && !sizes.isEmpty() && sizes.size() <= 16) {
+                Map<SizeF, RemoteViews> layouts = new LinkedHashMap<>();
+                for (SizeF size : sizes) layouts.put(size, renderCard(context, agenda, size.getHeight(), id));
+                return new RemoteViews(layouts);
+            }
+        }
+        int landscapeHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 115);
+        int portraitHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, landscapeHeight);
+        RemoteViews landscape = renderCard(context, agenda, landscapeHeight, id);
+        return landscapeHeight == portraitHeight ? landscape
+            : new RemoteViews(landscape, renderCard(context, agenda, portraitHeight, id));
+    }
+
+    private static RemoteViews renderCard(Context context, Agenda agenda, float height, int id) {
         RemoteViews card = new RemoteViews(context.getPackageName(), R.layout.schedule_widget);
         Intent launch = new Intent(context, DiaryActivity.class).setAction(OPEN)
             .putExtra(DAY, agenda.date.toString());
@@ -116,9 +137,11 @@ public final class ScheduleWidget extends AppWidgetProvider {
         card.setViewVisibility(R.id.widget_message, View.GONE);
         int count = agenda.lessons.length();
         if (count == 4) card.setTextColor(R.id.widget_chip, context.getColor(R.color.widget_yellow));
-        int height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 148);
         float scale = Math.max(1f, context.getResources().getConfiguration().fontScale);
-        int limit = Math.max(1, Math.min(5, (int) ((height / scale - 76) / 37)));
+        float effectiveHeight = height / scale;
+        int limit = Math.max(1, Math.min(8, (int) ((effectiveHeight - 65) / 37)));
+        if (count > limit || !agenda.message.isEmpty())
+            limit = Math.max(1, Math.min(limit, (int) ((effectiveHeight - 81) / 37)));
         for (int i = 0; i < Math.min(limit, count); i++) {
             JSONObject lesson = agenda.lessons.optJSONObject(i);
             if (lesson == null) continue;
@@ -134,7 +157,7 @@ public final class ScheduleWidget extends AppWidgetProvider {
             card.addView(R.id.widget_lessons, row);
         }
         String footer = count > limit ? "Ещё " + pairs(count - limit) + " в Diary" : agenda.message;
-        if (!footer.isEmpty() && height / scale >= 122) {
+        if (!footer.isEmpty() && effectiveHeight >= 122) {
             card.setTextViewText(R.id.widget_footer, footer);
             card.setViewVisibility(R.id.widget_footer, View.VISIBLE);
         }
