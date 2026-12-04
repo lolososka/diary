@@ -61,6 +61,9 @@ before(async () => {
       return json({ state: 1, data: { zachBook: [
         { dis: "Физика", teacherName: "Иванова", markNumber: 5, mark: "5", date: "03.12.2026", controlForm: "Экзамен" },
         { dis: "История", teacherName: "Петров", markNumber: 7, mark: "Зачтено", controlForm: "Зачёт" },
+        { dis: "Физика", markNumber: "4", date: "2026-12-01T10:00:00" },
+        { dis: "Физика", markNumber: 3, date: "31.11.2026" },
+        { dis: "История", markNumber: 0, mark: "—" },
       ] } });
     }
     if (path === "/api/Rasp") {
@@ -139,6 +142,9 @@ test("student login returns only the account's normalized gradebook and schedule
   assert.equal(rows[0].marks[0].value, 5);
   assert.equal(rows[0].marks[0].date, "2026-12-03");
   assert.equal(rows[1].marks[0].label, "Зачтено");
+  assert.deepEqual(rows[0].marks.map(({ value, date }) => [value, date]),
+    [[5, "2026-12-03"], [4, "2026-12-01"], [3, null]]);
+  assert.equal(rows[1].marks.length, 1);
   const publicSchedule = await realFetch(local + "/api/mmis/schedule");
   assert.equal(publicSchedule.status, 401);
   const schedule = await realFetch(local + "/api/mmis/schedule?idStudent=99", {

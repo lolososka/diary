@@ -215,20 +215,16 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Предыдущая неделя").click()
         expect(page.locator('.week [data-date="2026-11-30"]')).to_have_attribute("aria-pressed", "true")
 
-    def test_android_guest_picks_group_and_login_opens_personal_mode(self):
+    def test_android_requires_login_even_for_a_former_guest(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
         self.addCleanup(context.close)
         context.add_init_script("window.DiaryAndroid = { signInMmis() { window.loginOpened = true; } };")
+        context.add_init_script("""localStorage.setItem("diary.guest.group",
+            JSON.stringify({id: 123, name: "Учебная группа", dates: ["2026-12-03"]}));""")
         page = context.new_page()
         page.clock.install(time="2026-12-03T11:00:00Z")
         session = {"connected": False}
         page.route("**/api/mmis/session", lambda route: route.fulfill(json=session))
-        page.route("**/api/mmis/catalog/group", lambda route: route.fulfill(json={"items": [
-            {"id": 123, "name": "Учебная группа", "source": "group"},
-        ]}))
-        page.route("**/api/mmis/public-dates/123", lambda route: route.fulfill(json={
-            "dates": ["2026-12-03", "2026-12-04"],
-        }))
         requests = []
         page.on("request", lambda request: requests.append(request.url))
         page.goto(self.origin + "/docs/")
@@ -236,21 +232,16 @@ class Smoke(unittest.TestCase):
         expect(entry).to_be_visible()
         entry.get_by_role("button", name="Войти в ММИС").click()
         self.assertTrue(page.evaluate("window.loginOpened"))
-        page.get_by_role("button", name="Продолжить без аккаунта").click()
-        page.get_by_role("searchbox", name="Поиск группы").fill("учебная")
-        page.get_by_role("button", name="Учебная группа").click()
-        expect(page.get_by_text("Учебная дата ММИС", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Продолжить без аккаунта")).to_have_count(0)
+        page.keyboard.press("Escape")
+        expect(entry).to_be_visible()
         expect(page.locator("#flame")).to_be_hidden()
-        page.get_by_role("button", name="Вся неделя").click()
-        expect(page.locator('.week [data-date="2026-12-04"]')).to_contain_class("listed")
         page.reload()
-        expect(page.get_by_role("button", name="Учебная группа")).to_be_visible()
-        expect(entry).to_be_hidden()
-        page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.get_by_text("Оценки, пропуски и огонёк доступны после входа.")).to_be_visible()
+        expect(entry).to_be_visible()
         self.assertFalse(any(url.endswith(("/api/mmis/journal", "/api/mmis/grades")) for url in requests))
         session.update(connected=True, scope="a" * 64)
         page.evaluate("window.diaryMmisSignedIn()")
+        expect(entry).to_be_hidden()
         expect(page.get_by_role("heading", name="Дневник")).to_be_visible()
         expect(page.locator("#flame")).to_be_visible()
 
@@ -546,6 +537,7 @@ class Smoke(unittest.TestCase):
 
         context.route(self.origin + "/docs/**", inject_account_page)
         context.route("**/api/mmis/session", session)
+        context.add_init_script('localStorage.setItem("diary.web.guest", "yes");')
         page = context.new_page()
         with page.expect_request("**/api/mmis/session"):
             page.goto(self.origin + "/docs/")
@@ -554,12 +546,12 @@ class Smoke(unittest.TestCase):
         expect(entry.get_by_role("link", name="Войти в ММИС")).to_have_attribute("href", "/auth/mmis/start?provider=eatk")
         # A cold-start request may still be pending when the sign-in choice opens.
         self.assertEqual(len(initial_request), 1)
-        entry.get_by_role("button", name="Продолжить без аккаунта").click()
+        expect(entry.get_by_role("button", name="Продолжить без аккаунта")).to_have_count(0)
         initial_request[0].fulfill(json={"connected": False, "providers": [{"id": "eatk", "name": "ЕАТК"}]})
-        expect(page.get_by_role("heading", name="Поиск расписания")).to_be_visible()
+        expect(entry).to_be_visible()
         with page.expect_response("**/api/mmis/session"):
             page.reload()
-        expect(entry).to_be_hidden()
+        expect(entry).to_be_visible()
 
         connected = True
         page.close()
@@ -622,8 +614,9 @@ class Smoke(unittest.TestCase):
         attendance["2026-11-25"]["ok"] = 1
         attendance["2026-12-03"] = {"total": 4, "duty": 2}
         page.route("**/api/mmis/session", lambda route: route.fulfill(json={
-            "connected": True, "scope": scope, "schedule": True, "grades": False,
+            "connected": True, "scope": scope, "schedule": True, "grades": True,
         }))
+        page.route("**/api/mmis/grades", lambda route: route.fulfill(status=502))
         page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers=account_headers, json={
             "group": "Моя группа", "lessons": [{"date": "2026-12-03", "number": 1, "name": "Физика"}],
         }))
@@ -656,7 +649,9 @@ class Smoke(unittest.TestCase):
         expect(page.locator(".profile-metric dd").first).to_have_text("—")
         expect(page.locator(".profile-metric dd").nth(1)).to_contain_text("10%")
         expect(page.locator(".profile-metric dd").nth(2)).to_contain_text("1")
-        expect(page.locator(".profile-grade .grade")).to_have_count(0)
+        expect(page.get_by_role("heading", name="Оценки за занятия")).to_be_visible()
+        expect(page.get_by_text("ММИС не отдал зачётку.", exact=False)).to_be_visible()
+        expect(page.locator(".profile-grade .grade")).to_have_text(["5", "4"])
         expect(page.get_by_text("по доступным данным", exact=False)).to_be_visible()
         flame.click()
         expect(page.get_by_text("Твой огонёк потух, но не погас")).to_be_visible()
