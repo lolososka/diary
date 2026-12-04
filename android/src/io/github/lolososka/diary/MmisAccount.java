@@ -50,16 +50,23 @@ final class MmisAccount {
     private static final ZoneId SCHOOL_ZONE = ZoneId.of("Europe/Moscow");
     private static final String SCHOOL = "Егорьевский АТК";
     private static final String KEY_ALIAS = "diary-mmis-direct";
+    private static final String PREFERENCES = "mmis-direct";
     private static final int TIMEOUT = 6_000;
     private static final DateTimeFormatter GRADE_DATE =
         DateTimeFormatter.ofPattern("dd.MM.uuuu").withResolverStyle(ResolverStyle.STRICT);
     private final SharedPreferences preferences;
+    private final Context context;
     private volatile Session active;
     private boolean restored;
     private String fingerprint;
 
     MmisAccount(Context context) {
-        preferences = context.getSharedPreferences("mmis-direct", Context.MODE_PRIVATE);
+        this.context = context.getApplicationContext();
+        preferences = this.context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+    }
+
+    static String storedScope(Context context) {
+        return context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString("scope", "");
     }
 
     static final class LoginFailure extends Exception {
@@ -518,6 +525,7 @@ final class MmisAccount {
             throw new IOException("Could not save Diary session");
         active = new Session(scope, token);
         restored = true;
+        ScheduleWidget.accountChanged(context);
     }
 
     private synchronized void clearSession(Session previous, boolean keepScope) throws IOException {
@@ -526,6 +534,7 @@ final class MmisAccount {
         if (!keepScope) edit.remove("scope");
         if (!edit.commit()) throw new IOException("Could not clear Diary session");
         active = keepScope ? new Session(previous.scope, null) : null;
+        if (!keepScope) ScheduleWidget.accountChanged(context);
     }
 
     private static SecretKey key(boolean create) throws Exception {

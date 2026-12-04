@@ -51,9 +51,10 @@ def main():
         temp = Path(directory)
         classes = temp / "classes"
         dex = temp / "dex"
+        generated = temp / "generated"
         resources = temp / "res" / "mipmap-xxxhdpi"
         assets = temp / "assets"
-        for folder in (classes, dex, resources, assets):
+        for folder in (classes, dex, generated, resources, assets):
             folder.mkdir(parents=True)
         for source in (WEB / "index.html", WEB / "app.js", WEB / "sync.js", WEB / "grades.js", WEB / "college-groups.js",
                        WEB / "style.css", WEB / "manifest.webmanifest"):
@@ -67,9 +68,10 @@ def main():
         signed = temp / "signed.apk"
         run(aapt2, "compile", "--dir", resources.parent, "-o", compiled)
         run(aapt2, "link", "-I", jar, "--manifest", ROOT / "AndroidManifest.xml",
-            "-A", assets, "-o", unsigned, compiled)
+            "-A", assets, "--java", generated, "-o", unsigned, compiled)
         run(javac, "--release", "8", "-Xlint:-options", "-encoding", "UTF-8",
-            "-classpath", jar, "-d", classes, *sorted((ROOT / "src").rglob("*.java")))
+            "-classpath", jar, "-d", classes, *sorted((ROOT / "src").rglob("*.java")),
+            *sorted(generated.rglob("*.java")))
         run(java, "-cp", d8, "com.android.tools.r8.D8", "--release", "--min-api", "26",
             "--lib", jar, "--output", dex, *sorted(classes.rglob("*.class")))
         with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_DEFLATED) as apk:

@@ -369,6 +369,44 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Проверить обновления", exact=True).click()
         self.assertTrue(page.evaluate("window.updateRequested"))
 
+    def test_android_widget_uses_personal_schedule_and_opens_its_day(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+        context.add_init_script("""window.DiaryAndroid = {
+            signInMmis() {},
+            saveWidgetSchedule(scope, data) { window.widget = {scope, days: JSON.parse(data)}; },
+            pinScheduleWidget() { window.pinWidgetRequested = true; }
+        };""")
+        page = context.new_page()
+        page.clock.install(time="2026-12-03T11:00:00Z")
+        scope = "e" * 64
+        page.route("**/api/mmis/session", lambda route: route.fulfill(json={
+            "connected": True, "scope": scope, "schedule": True, "grades": False,
+        }))
+        page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers={"X-Diary-Account": scope}, json={
+            "group": "Моя группа", "lessons": [
+                {"date": "2026-12-03", "number": 1, "name": "Физика", "room": "123",
+                 "start": "08:40", "end": "10:10", "teacher": "Преподаватель"},
+                {"date": "2026-12-05", "number": 1, "name": "История"},
+            ],
+        }))
+        page.route("**/api/mmis/journal", lambda route: route.fulfill(headers={"X-Diary-Account": scope}, json={
+            "complete": True, "marks": [], "attendanceDays": {},
+        }))
+        page.goto(self.origin + "/docs/")
+        expect(page.get_by_role("button", name="Моя группа")).to_be_visible()
+        self.assertEqual(page.evaluate("window.widget"), {"scope": scope, "days": {
+            "2026-12-03": [{"name": "Физика", "room": "123", "start": "08:40", "end": "10:10", "number": 1}],
+            "2026-12-04": [],
+            "2026-12-05": [{"name": "История", "room": "", "start": "", "end": "", "number": 1}],
+        }})
+        page.get_by_role("button", name="Настройки", exact=True).click()
+        page.get_by_role("button", name="Добавить виджет расписания").click()
+        self.assertTrue(page.evaluate("window.pinWidgetRequested"))
+        page.evaluate("window.diaryOpenWidgetSchedule('2026-12-05')")
+        expect(page.get_by_role("heading", name="Расписание", exact=True)).to_be_visible()
+        expect(page.locator(".lesson")).to_contain_text("История")
+
     def test_web_profile_uses_restored_gradebook_and_attendance(self):
         page = self.page
         page.get_by_role("button", name="Профиль", exact=True).click()

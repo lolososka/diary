@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.lolososka.diary"
-    android:versionCode="18"
-    android:versionName="1.1.18">
+    android:versionCode="19"
+    android:versionName="1.1.19">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -20,6 +20,20 @@
             android:authorities="io.github.lolososka.diary.updates"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <receiver
+            android:name=".ScheduleWidget"
+            android:exported="false"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/schedule_widget" />
+        </receiver>
         <activity
             android:name=".DiaryActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"

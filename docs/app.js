@@ -6,7 +6,7 @@ const MMIS_ANDROID =
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.18";
+const VERSION = "1.1.19";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -99,8 +99,8 @@ const daykey = (d) =>
   },
   mondayFor = (d) => add(d, -((d.getDay() + 6) % 7)),
   cap = (s) => s.charAt(0).toUpperCase() + s.slice(1),
-  group = () =>
-    store.groups.find((g) => g.id === store.group) || store.groups[0],
+  group = (data = store) =>
+    data.groups.find((g) => g.id === data.group) || data.groups[0],
   key = () => group().id + "@" + daykey(date);
 let storageError = false;
 function isDayKey(day) {
@@ -125,12 +125,14 @@ function save(next = store) {
   try {
     localStorage.setItem(storageKey, JSON.stringify(next));
     storageError = false;
-    return true;
   } catch {
     storageError = true;
     notify("Браузер не разрешил постоянное сохранение");
     return false;
   }
+  if (next !== store && (next.group !== store.group || next.days !== store.days ||
+      next.mmisSchedule !== store.mmisSchedule)) publishWidgetSchedule(next);
+  return true;
 }
 function notify(s) {
   clearTimeout(toastTimer);
@@ -143,14 +145,34 @@ function dayLessons(d) {
     const list = viewedSchedule.days[daykey(d)];
     return list || (viewedSchedule.source === "Расписание ММИС" ? [] : null);
   }
-  const k = group().id + "@" + daykey(d);
-  if (Object.hasOwn(store.days, k)) return store.days[k];
-  if (group().id === mmisGroupId && store.mmisSchedule) {
-    const { days, from, to } = store.mmisSchedule;
-    const day = daykey(d);
+  return ownDayLessons(daykey(d), store);
+}
+function ownDayLessons(day, data) {
+  const id = group(data).id;
+  const k = id + "@" + day;
+  if (Object.hasOwn(data.days, k)) return data.days[k];
+  if (id === mmisGroupId && data.mmisSchedule) {
+    const { days, from, to } = data.mmisSchedule;
     if (day >= from && day <= to) return days[day] || [];
   }
   return null;
+}
+function publishWidgetSchedule(data = store) {
+  const android = globalThis.DiaryAndroid;
+  const scope = currentMmisSession?.scope;
+  if (!scope || typeof android?.saveWidgetSchedule !== "function") return;
+  const days = {};
+  const firstDay = today();
+  for (let offset = 0; offset < 21; offset++) {
+    const day = daykey(add(firstDay, offset));
+    const slots = ownDayLessons(day, data);
+    if (slots) days[day] = slots.flatMap((lesson, index) => {
+      if (lesson.free) return [];
+      const { name, room = "", start = "", end = "", number = index + 1 } = lesson;
+      return [{ name, room, start, end, number }];
+    });
+  }
+  android.saveWidgetSchedule(scope, JSON.stringify(days));
 }
 function lessons() {
   return dayLessons(date) || [];
@@ -747,6 +769,8 @@ function renderSettings() {
     ${link("https://mmis.ru/programs/mmis", "ММИС Университет")}
     <h2 class="section">Данные на устройстве</h2>
     ${action("calendar", "Резервная копия", "backup")}
+    ${typeof globalThis.DiaryAndroid?.pinScheduleWidget === "function" ?
+      action("calendar", "Добавить виджет расписания", "pinScheduleWidget") : ""}
     ${typeof globalThis.DiaryAndroid?.checkForUpdates === "function" ?
       action("sync", "Проверить обновления", "checkForUpdates") : ""}
     <div class="setting">${icon("info")}<span>Diary</span><small class="muted">${VERSION}</small></div>`;
@@ -820,6 +844,7 @@ function activateMmisSession(session) {
   }
   if (gradesChanged || accountChanged) render();
   if (gradesChanged || accountChanged) refreshMmisData(session);
+  if (session.connected) publishWidgetSchedule();
   return session;
 }
 
@@ -2228,6 +2253,9 @@ document.addEventListener("click", (e) => {
     case "checkForUpdates":
       globalThis.DiaryAndroid?.checkForUpdates?.();
       break;
+    case "pinScheduleWidget":
+      globalThis.DiaryAndroid?.pinScheduleWidget?.();
+      break;
     case "importedGrades":
       importedGradesDialog();
       break;
@@ -2299,6 +2327,12 @@ globalThis.diaryBack = () => {
   return true;
 };
 if (globalThis.DiaryAndroid) {
+  globalThis.diaryOpenWidgetSchedule = (day) => {
+    if (modal.open && !entryDialogOpen()) modal.close();
+    viewedSchedule = undefined;
+    date = isDayKey(day) ? new Date(day + "T12:00:00") : today();
+    navigate("schedule");
+  };
   globalThis.diaryMmisSignedIn = async () => {
     currentMmisSession = undefined;
     try {

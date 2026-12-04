@@ -2,6 +2,7 @@ package io.github.lolososka.diary;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.appwidget.AppWidgetManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
@@ -29,6 +30,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -51,11 +54,14 @@ public final class DiaryActivity extends Activity {
     private ValueCallback<Uri[]> chooser;
     private byte[] pendingBackup;
     private int insetTop, insetBottom, insetLeft, insetRight;
+    private boolean pageReady;
+    private String widgetDay;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         mmisAccount = new MmisAccount(this);
         updates = new DiaryUpdates(this);
+        readWidgetIntent(getIntent());
         int background = Color.rgb(16, 16, 16);
         enableGlassSystemBars();
         web = new WebView(this);
@@ -80,7 +86,11 @@ public final class DiaryActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageFinished(WebView view, String url) {
-                if (isStartPage(url)) applyWebInsets();
+                if (isStartPage(url)) {
+                    pageReady = true;
+                    applyWebInsets();
+                    openWidgetSchedule();
+                }
             }
 
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -186,6 +196,25 @@ public final class DiaryActivity extends Activity {
         updates.resume();
         if (web != null && isStartPage(web.getUrl()))
             web.evaluateJavascript("globalThis.diaryMmisResume?.()", null);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (readWidgetIntent(intent)) openWidgetSchedule();
+    }
+
+    private boolean readWidgetIntent(Intent intent) {
+        if (!ScheduleWidget.OPEN.equals(intent.getAction())) return false;
+        widgetDay = intent.getStringExtra(ScheduleWidget.DAY);
+        if (widgetDay == null || !widgetDay.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) widgetDay = "";
+        return true;
+    }
+
+    private void openWidgetSchedule() {
+        if (!pageReady || widgetDay == null || !isStartPage(web.getUrl())) return;
+        String argument = JSONObject.quote(widgetDay);
+        widgetDay = null;
+        web.evaluateJavascript("globalThis.diaryOpenWidgetSchedule?.(" + argument + ")", null);
     }
 
     @Override protected void onPause() {
@@ -326,6 +355,22 @@ public final class DiaryActivity extends Activity {
     }
 
     public final class DiaryBridge {
+        @JavascriptInterface public void saveWidgetSchedule(String scope, String data) {
+            runOnUiThread(() -> {
+                if (!isDestroyed() && isStartPage(web.getUrl())) ScheduleWidget.save(DiaryActivity.this, scope, data);
+            });
+        }
+
+        @JavascriptInterface public void pinScheduleWidget() {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || !isStartPage(web.getUrl())) return;
+                AppWidgetManager manager = AppWidgetManager.getInstance(DiaryActivity.this);
+                if (!manager.isRequestPinAppWidgetSupported() ||
+                        !manager.requestPinAppWidget(ScheduleWidget.component(DiaryActivity.this), null, null))
+                    toast("Удерживай главный экран → Виджеты → Расписание Diary");
+            });
+        }
+
         @JavascriptInterface public void checkForUpdates() {
             runOnUiThread(() -> {
                 if (isStartPage(web.getUrl()) && !isDestroyed() && !isFinishing()) updates.check(true);
