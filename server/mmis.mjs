@@ -187,6 +187,8 @@ function htmlEscape(value) {
 }
 
 function passwordPage(res, state, provider, notice = "", otp = false) {
+  // Native form submissions need their same-origin Origin header to pass the login check.
+  res.setHeader("Referrer-Policy", "same-origin");
   res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
   return reply(res, 200, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#101010">
 <title>Вход в ММИС · Diary</title><style>

@@ -86,6 +86,7 @@ after(async () => {
 async function signIn() {
   const start = await realFetch(local + "/auth/mmis/start?provider=eatk");
   assert.equal(start.status, 200);
+  assert.equal(start.headers.get("Referrer-Policy"), "same-origin");
   const cookie = start.headers.getSetCookie()[0].split(";")[0];
   const state = /name="state" value="([a-f0-9]{64})"/.exec(await start.text())?.[1];
   assert.ok(state);
