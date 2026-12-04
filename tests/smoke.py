@@ -449,6 +449,50 @@ class Smoke(unittest.TestCase):
                 expect(flame).to_have_attribute("data-tier", "idle")
                 expect(flame).to_have_text("0")
 
+    def test_android_resume_reuses_fresh_data_and_manual_refresh_still_works(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+        context.add_init_script("window.DiaryAndroid = { signInMmis() {} };")
+        page = context.new_page()
+        page.clock.install(time="2026-12-03T11:00:00Z")
+        scope = "b" * 64
+        requests = []
+        page.route("**/api/mmis/session", lambda route: route.fulfill(json={
+            "connected": True, "scope": scope, "schedule": True, "grades": False,
+        }))
+
+        def reply(route):
+            section = route.request.url.rsplit("/", 1)[-1]
+            requests.append(section)
+            data = {
+                "schedule": {"group": "Моя группа", "lessons": [
+                    {"date": "2026-12-03", "number": 1, "name": "Физика"},
+                ]},
+                "journal": {"complete": True, "marks": [], "attendanceDays": {}},
+            }
+            route.fulfill(headers={"X-Diary-Account": scope}, json=data[section])
+
+        page.route("**/api/mmis/schedule", reply)
+        page.route("**/api/mmis/journal", reply)
+        page.goto(self.origin + "/docs/")
+        page.wait_for_function("""(scope) => {
+            const stored = JSON.parse(localStorage.getItem('diary.mmis.v1.' + scope));
+            return stored?.mmisSchedule && stored?.mmisJournal;
+        }""", arg=scope)
+        expect(page.get_by_role("button", name="Моя группа")).to_be_visible()
+        page.evaluate("window.diaryMmisResume()")
+        self.assertCountEqual(requests, ["schedule", "journal"])
+
+        page.clock.fast_forward(6 * 60_000)
+        with page.expect_response("**/api/mmis/schedule"):
+            page.evaluate("window.diaryMmisResume()")
+        self.assertEqual(requests.count("journal"), 1)
+
+        page.get_by_role("button", name="Журнал занятий").click()
+        with page.expect_response("**/api/mmis/journal"):
+            page.get_by_role("button", name="Обновить", exact=True).click()
+        self.assertEqual(requests.count("journal"), 2)
+
     def test_import_grades_without_an_mmis_account(self):
         context = self.browser.new_context(service_workers="block")
         self.addCleanup(context.close)

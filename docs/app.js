@@ -4,7 +4,7 @@ const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
-const VERSION = "1.1.9";
+const VERSION = "1.1.10";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const mmisGroupId = "mmis-eatk";
@@ -17,6 +17,9 @@ let currentMmisSession;
 let pendingMmisGrades;
 let pendingMmisSchedule;
 let pendingMmisJournal;
+const automaticRefreshAt = new Map();
+let refreshFrame = 0;
+const changedMmisData = new Set();
 
 const $ = (s) => document.querySelector(s),
   icon = (n) =>
@@ -57,10 +60,18 @@ let searchQuery = "";
 let openingSchedule;
 const scheduleCatalogs = new Map();
 const scheduleKinds = { group: "Группы", teacher: "Преподаватели", room: "Аудитории" };
+const dateFormats = new Map();
+const journalDays = new WeakMap();
+const attendanceCache = new WeakMap();
+const main = $("#main");
 const daykey = (d) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
   today = () => new Date(),
-  fmt = (d, o) => d.toLocaleDateString("ru-RU", o),
+  fmt = (d, options) => {
+    const key = JSON.stringify(options);
+    if (!dateFormats.has(key)) dateFormats.set(key, new Intl.DateTimeFormat("ru-RU", options));
+    return dateFormats.get(key).format(d);
+  },
   add = (d, n) => {
     let x = new Date(d);
     x.setDate(x.getDate() + n);
@@ -153,14 +164,16 @@ function update(list) {
   render();
   return true;
 }
+let colorMode;
 function appearance() {
   document.documentElement.classList.toggle("light", !store.dark);
   document.documentElement.classList.toggle("no-glass", !store.glass);
   document.documentElement.classList.toggle("no-motion", !store.motion);
-  document.querySelector("meta[name=theme-color]").content = store.dark
-    ? "#101010"
-    : "#f4f4f4";
-  globalThis.DiaryAndroid?.setLightSystemBars?.(!store.dark);
+  if (colorMode !== store.dark) {
+    colorMode = store.dark;
+    document.querySelector("meta[name=theme-color]").content = colorMode ? "#101010" : "#f4f4f4";
+    globalThis.DiaryAndroid?.setLightSystemBars?.(!colorMode);
+  }
 }
 function navigate(t) {
   if (t !== "search" && openingSchedule) {
@@ -177,6 +190,12 @@ function navigate(t) {
 }
 function render() {
   appearance();
+  if (document.body.dataset.view !== tab) renderTabs();
+  renderFlame();
+  renderCurrentScreen();
+}
+
+function renderTabs() {
   document.body.dataset.view = tab;
   document.documentElement.classList.toggle("home-view", tab === "home");
   const titles = {
@@ -192,21 +211,16 @@ function render() {
     "aria-label",
     tab === "settings" ? "Назад" : "Настройки",
   );
-  const navs = [
-    ["home", "home", "Главная"],
-    ["schedule", "calendar", "Расписание"],
-    ["search", "search", "Поиск"],
-    ["profile", "person", "Профиль"],
-  ];
-  navs.forEach(([id, ic, label], i) => {
-    let b = document.querySelector(`[data-tab=${id}]`);
-    b.innerHTML = icon(ic) + label;
-    b.classList.toggle("active", tab === id);
-    b.setAttribute("aria-current", tab === id ? "page" : "false");
-    if (tab === id) $("#pill").style.setProperty("--pill-stop", `${i * 100}%`);
+  navButtons.forEach((button, index) => {
+    const selected = tab === button.dataset.tab;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-current", selected ? "page" : "false");
+    if (selected) navPill.style.setProperty("--pill-stop", `${index * 100}%`);
   });
-  $("#pill").style.opacity = tab === "settings" ? "0" : "1";
-  renderFlame();
+  navPill.style.opacity = tab === "settings" ? "0" : "1";
+}
+
+function renderCurrentScreen() {
   if (tab === "search") {
     if ($("#schedule-search")) renderScheduleResults();
     else renderScheduleSearch();
@@ -214,6 +228,23 @@ function render() {
   else if (tab === "profile") renderProfile();
   else if (tab === "settings") renderSettings();
   else renderSchedule();
+}
+
+function updateMmisScreen(section) {
+  changedMmisData.add(section);
+  if (refreshFrame) return;
+  refreshFrame = requestAnimationFrame(() => {
+    refreshFrame = 0;
+    const journalChanged = changedMmisData.has("journal");
+    const scheduleChanged = changedMmisData.has("schedule");
+    const gradesChanged = changedMmisData.has("grades");
+    changedMmisData.clear();
+    if (journalChanged) renderFlame();
+    if ((tab === "home" && (journalChanged || scheduleChanged || gradesChanged)) ||
+        (tab === "schedule" && !viewedSchedule && (scheduleChanged || journalChanged)) ||
+        (tab === "profile" && journalChanged) || (tab === "search" && scheduleChanged))
+      renderCurrentScreen();
+  });
 }
 function renderSchedule() {
   const monday = add(date, -((date.getDay() + 6) % 7)),
@@ -272,7 +303,7 @@ function renderSchedule() {
     const details = isHome
       ? `${time || room ? `<span class="lesson-meta">${time}${room}</span>` : ""}${teacher}`
       : `${time ? `<span class="teacher">${time}</span>` : ""}${teacher}${room}${browsing && l.group ? `<span class="teacher">${esc(l.group)}</span>` : ""}`;
-    html += `<${tag} class="lesson ${l.free ? "free" : ""}" style="--i:${i}" ${editable ? `data-lesson="${index}"` : ""}><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
+    html += `<${tag} class="lesson ${l.free ? "free" : ""}" ${editable ? `data-lesson="${index}"` : ""}><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
   });
   const source =
     browsing || (isMmisGroup && dayLessons(date) !== null && !Object.hasOwn(store.days, key()))
@@ -289,18 +320,24 @@ function renderSchedule() {
     html += `<button class="setting setting-action" data-action="mmisJournal">${icon("book")}<span>Журнал занятий</span>${icon("right")}</button>`;
   if (tab === "home" && store.importedGrades)
     html += `<button class="setting setting-action" data-action="importedGrades">${icon("book")}<span>Импортированные оценки</span>${icon("right")}</button>`;
-  $("#main").innerHTML = html;
+  main.innerHTML = html;
 }
 function renderScheduleSearch() {
   const kinds = Object.entries(scheduleKinds).map(([id, name]) =>
     `<button data-kind="${id}" aria-pressed="${id === searchKind}">${name}</button>`).join("");
-  $("#main").innerHTML = `
+  main.innerHTML = `
     <div class="schedule-kinds glass" aria-label="Вид расписания" role="group">${kinds}</div>
     <input class="input" id="schedule-search" type="search" placeholder="Введи название или имя" aria-label="Поиск в списке" value="${esc(searchQuery)}">
     <p id="search-status" class="note" role="status"></p><div id="schedule-results"></div>`;
+  let searchFrame = 0;
   $("#schedule-search").oninput = (event) => {
     searchQuery = event.target.value;
-    renderScheduleResults();
+    if (searchFrame) return;
+    const input = event.target;
+    searchFrame = requestAnimationFrame(() => {
+      searchFrame = 0;
+      if (input.isConnected) renderScheduleResults();
+    });
   };
   renderScheduleResults();
   if (directMmis && !scheduleCatalogs.has(searchKind)) loadScheduleCatalog(searchKind);
@@ -311,11 +348,12 @@ function renderScheduleResults() {
   if (!list) return;
   const status = $("#search-status");
   const query = subjectKey(searchQuery);
+  const words = query ? query.split(" ") : [];
   const entry = scheduleCatalogs.get(searchKind);
-  const matches = (name) => query.split(" ").every((word) => subjectKey(name).includes(word));
+  const matches = (name) => !words.length || words.every((word) => name.includes(word));
   const row = (label, attributes, selected = false) =>
     `<button class="group-row" ${attributes}>${icon(searchKind === "room" ? "door" : searchKind === "teacher" ? "person" : "users")}<span>${esc(label)}</span>${icon(selected ? "check" : "right")}</button>`;
-  const own = searchKind === "group" ? store.groups.filter((g) => matches(g.name)) : [];
+  const own = searchKind === "group" ? store.groups.filter((g) => matches(subjectKey(g.name))) : [];
   list.innerHTML = own.map((g) => row(g.name, `data-group="${esc(g.id)}"`, g.id === store.group)).join("");
   if (searchKind === "group" && !query)
     list.insertAdjacentHTML("beforeend", '<button class="secondary compact add-local-group" data-action="addGroup">Добавить свою группу</button>');
@@ -333,8 +371,9 @@ function renderScheduleResults() {
     list.insertAdjacentHTML("beforeend", '<button class="secondary" data-action="retryCatalog">Повторить</button>');
     return;
   }
-  const results = entry.items.filter((item) => matches(item.name) &&
-    !own.some((g) => g.id === mmisGroupId && subjectKey(g.name) === subjectKey(item.name)));
+  const ownName = own.find((g) => g.id === mmisGroupId)?.name;
+  const ownKey = ownName ? subjectKey(ownName) : null;
+  const results = entry.items.filter((item) => matches(item.searchKey) && item.searchKey !== ownKey);
   if (!results.length && !own.length) status.textContent = "Ничего не найдено.";
   if (results.length) {
     list.insertAdjacentHTML("beforeend", '<h2 class="section">ММИС</h2>' +
@@ -352,7 +391,8 @@ async function loadScheduleCatalog(kind) {
     const sources = kind === "teacher" ? ["teacher", "prepod"] : [kind];
     if (!Array.isArray(items) || items.length > 2000) throw new Error();
     const valid = items.filter((item) => Number.isInteger(item.id) && item.id !== 0 &&
-      typeof item.name === "string" && item.name.length <= 100 && sources.includes(item.source));
+      typeof item.name === "string" && item.name.length <= 100 && sources.includes(item.source))
+      .map((item) => ({ ...item, searchKey: subjectKey(item.name) }));
     valid.sort((a, b) => a.name.localeCompare(b.name, "ru", { numeric: true }));
     scheduleCatalogs.set(kind, { items: valid });
   } catch {
@@ -405,6 +445,7 @@ async function openFoundSchedule(item) {
 
 function attendanceStats(journal) {
   if (!journal?.attendanceDays) return null;
+  if (attendanceCache.has(journal)) return attendanceCache.get(journal);
   const days = Object.entries(journal.attendanceDays).sort(([a], [b]) => a.localeCompare(b));
   let total = 0, missed = 0, duties = 0, streak = 0;
   let paused = false;
@@ -422,7 +463,9 @@ function attendanceStats(journal) {
       paused = false;
     }
   }
-  return total ? { total, missed, duties, streak, paused } : null;
+  const stats = total ? { total, missed, duties, streak, paused } : null;
+  attendanceCache.set(journal, stats);
+  return stats;
 }
 
 const numberText = (value, digits = 1) =>
@@ -441,7 +484,7 @@ function renderProfile() {
   const source = journal && !journal.complete
     ? `Загружена часть журналов${journal.total ? ` · ${journal.loaded} из ${journal.total}` : ""}.`
     : imported ? "Оценки из импорта." : "";
-  $("#main").innerHTML = `
+  main.innerHTML = `
     <dl class="profile-metrics">
       ${metric("Средний балл", average)}
       ${metric("Пропуски", stats ? numberText(100 * stats.missed / stats.total) + "%" : "—",
@@ -469,10 +512,14 @@ function renderFlame() {
   const button = $("#flame");
   const stats = attendanceStats(store.mmisJournal);
   const days = stats?.streak ?? 0;
-  button.dataset.tier = stats?.paused ? "paused" : !days ? "idle" : days <= 7 ? "warm" :
+  const tier = stats?.paused ? "paused" : !days ? "idle" : days <= 7 ? "warm" :
     days <= 14 ? "rose" : days <= 29 ? "violet" : "aurora";
-  button.querySelector("span").textContent = stats ? days : "–";
-  button.setAttribute("aria-label", !stats ? "Огонёк · пока нет данных" : `Огонёк · ${days} дн. без СО${stats.paused ? " · пауза" : ""}`);
+  const description = !stats ? "Огонёк · пока нет данных" : `Огонёк · ${days} дн. без СО${stats.paused ? " · пауза" : ""}`;
+  if (button.dataset.tier !== tier) button.dataset.tier = tier;
+  if (button.getAttribute("aria-label") !== description) {
+    button.querySelector("span").textContent = stats ? days : "–";
+    button.setAttribute("aria-label", description);
+  }
 }
 
 function showFlameMessage() {
@@ -559,6 +606,7 @@ function activateMmisSession(session) {
   }
   currentMmisSession = session;
   if (accountChanged) {
+    automaticRefreshAt.clear();
     openingSchedule?.abort();
     openingSchedule = undefined;
     viewedSchedule = undefined;
@@ -571,12 +619,24 @@ function activateMmisSession(session) {
 }
 
 function refreshMmisData(session) {
-  if (session.grades) refreshMmisGrades(session).catch(() => {});
-  if (session.schedule) refreshMmisSchedule(session).catch(() => {});
-  const journalAge = Date.now() - (Date.parse(store.mmisJournal?.at) || 0);
-  if (session.schedule && (!store.mmisJournal?.attendanceDays ||
-      journalAge > (store.mmisJournal.complete ? 15 : 1) * 60_000))
-    refreshMmisJournal(session).catch(() => {});
+  const now = Date.now();
+  function refresh(section, snapshot, minutes, fetchLatest) {
+    const savedAt = Date.parse(snapshot?.at) || 0;
+    const lastAttempt = automaticRefreshAt.get(section) ?? -Infinity;
+    if (now - savedAt < minutes * 60_000 || now - lastAttempt < 60_000) return;
+    automaticRefreshAt.set(section, now);
+    fetchLatest(session).catch(() => {});
+  }
+  if (!directMmis) {
+    if (session.grades) refreshMmisGrades(session).catch(() => {});
+    return;
+  }
+  if (session.grades) refresh("grades", store.mmisGrades, 5, refreshMmisGrades);
+  if (session.schedule) {
+    refresh("schedule", store.mmisSchedule, 5, refreshMmisSchedule);
+    refresh("journal", store.mmisJournal?.attendanceDays && store.mmisJournal,
+      store.mmisJournal?.complete ? 15 : 5, refreshMmisJournal);
+  }
 }
 
 function subjectKey(value) {
@@ -587,11 +647,29 @@ function subjectKey(value) {
 
 function journalForDay(date, lessons) {
   const result = new Map();
-  for (const mark of store.mmisJournal?.marks || []) {
-    if (mark.date !== date) continue;
+  const journal = store.mmisJournal;
+  if (!journal || !lessons.length) return result;
+  if (!journalDays.has(journal)) {
+    const byDate = new Map();
+    for (const mark of journal.marks) {
+      if (!byDate.has(mark.date)) byDate.set(mark.date, []);
+      byDate.get(mark.date).push(mark);
+    }
+    journalDays.set(journal, byDate);
+  }
+  const marks = journalDays.get(journal).get(date);
+  if (!marks) return result;
+  const bySubject = new Map();
+  for (const lesson of lessons) {
+    if (lesson.free) continue;
+    const subject = subjectKey(lesson.name);
+    if (!bySubject.has(subject)) bySubject.set(subject, []);
+    bySubject.get(subject).push(lesson);
+  }
+  for (const mark of marks) {
     const subject = subjectKey(mark.subject);
-    if (!subject) continue;
-    let candidates = lessons.filter((lesson) => !lesson.free && subjectKey(lesson.name) === subject);
+    let candidates = subject && bySubject.get(subject);
+    if (!candidates) continue;
     if (candidates.length > 1 && mark.teacher) {
       const surname = subjectKey(mark.teacher).split(" ")[0];
       candidates = candidates.filter((lesson) => subjectKey(lesson.teacher || "").split(" ")[0] === surname);
@@ -671,8 +749,10 @@ async function fetchMmisJournal(session, signal) {
   if (!latest.complete && store.mmisJournal?.complete && store.mmisJournal.attendanceDays)
     throw new Error("ММИС вернул только часть журналов. Показана предыдущая копия.");
   const next = { ...store, mmisJournal: latest };
-  if (save(next)) store = next;
-  render();
+  if (save(next)) {
+    store = next;
+    updateMmisScreen("journal");
+  }
   return latest;
 }
 
@@ -800,7 +880,7 @@ async function fetchMmisSchedule(session, signal) {
   };
   if (!save(next)) return false;
   store = next;
-  render();
+  updateMmisScreen("schedule");
   return true;
 }
 
@@ -841,7 +921,11 @@ async function fetchMmisGrades(session, signal) {
   };
   const next = { ...store, mmisGrades: marks };
   const saved = save(next);
-  if (saved) store = next;
+  if (saved) {
+    const firstGrades = !store.mmisGrades;
+    store = next;
+    if (firstGrades) updateMmisScreen("grades");
+  }
   return { marks, saved };
 }
 
@@ -1715,6 +1799,14 @@ function validateBackup(text) {
 
 const navGlass = $(".nav");
 const navPill = $("#pill");
+const navButtons = [...navGlass.querySelectorAll("[data-tab]")];
+const navItems = [
+  ["home", "Главная"], ["calendar", "Расписание"], ["search", "Поиск"], ["person", "Профиль"],
+];
+navButtons.forEach((button, index) => {
+  const [glyph, label] = navItems[index];
+  button.innerHTML = icon(glyph) + label;
+});
 let navGesture;
 let suppressNavClick = false;
 
@@ -1722,11 +1814,10 @@ navGlass.addEventListener("pointerdown", (event) => {
   if (!event.isPrimary || event.button !== 0 || !event.target.closest("[data-tab].active")) return;
   const width = navPill.offsetWidth;
   if (!width) return;
-  const buttons = [...navGlass.querySelectorAll("[data-tab]")];
-  const selected = buttons.findIndex((button) => button.dataset.tab === tab);
+  const selected = navButtons.findIndex((button) => button.dataset.tab === tab);
   if (selected === -1) return;
   navGesture = { id: event.pointerId, startX: event.clientX, startY: event.clientY,
-    width, buttons, selected, position: selected * width, dragging: false,
+    width, selected, position: selected * width, dragging: false, frame: 0,
     lastX: event.clientX, lastTime: event.timeStamp, velocity: 0 };
   navGlass.classList.add("nav-held");
 });
@@ -1742,7 +1833,7 @@ navGlass.addEventListener("pointermove", (event) => {
     navGlass.setPointerCapture(event.pointerId);
     navGlass.classList.add("nav-dragging");
   }
-  const max = (gesture.buttons.length - 1) * gesture.width;
+  const max = (navButtons.length - 1) * gesture.width;
   const position = gesture.selected * gesture.width + dx;
   const previous = gesture.position;
   gesture.position = Math.max(0, Math.min(max, position));
@@ -1755,14 +1846,27 @@ navGlass.addEventListener("pointermove", (event) => {
   const stretch = Math.min(0.33, 0.12 + pull * 0.11 + Math.abs(gesture.velocity) * 0.07);
   const drift = Math.sign(gesture.velocity || dx) * (3 + 9 * stretch);
   const overhang = (position - gesture.position) * 0.12;
-  const drawAt = gesture.position + (previous !== gesture.position ? drift : 0)
+  gesture.drawAt = gesture.position + (previous !== gesture.position ? drift : 0)
     + Math.max(-7, Math.min(7, overhang));
-  navPill.style.setProperty("--pill-x", `${drawAt}px`);
-  navPill.style.setProperty("--pill-stretch", String(1 + stretch));
-  navPill.style.setProperty("--pill-lift", String(1.11 - stretch * 0.41));
-  navPill.style.setProperty("--pill-sheen", dx > 0 ? "70%" : "30%");
-  const nearest = Math.round(gesture.position / gesture.width);
-  gesture.buttons.forEach((button, index) => button.classList.toggle("nav-near", index === nearest));
+  gesture.stretch = stretch;
+  gesture.sheen = dx > 0 ? "70%" : "30%";
+  if (gesture.frame) return;
+  gesture.frame = requestAnimationFrame(() => {
+    gesture.frame = 0;
+    navPill.style.setProperty("--pill-x", `${gesture.drawAt}px`);
+    navPill.style.setProperty("--pill-stretch", String(1 + gesture.stretch));
+    navPill.style.setProperty("--pill-lift", String(1.11 - gesture.stretch * 0.41));
+    if (gesture.sheen !== gesture.paintedSheen) {
+      gesture.paintedSheen = gesture.sheen;
+      navPill.style.setProperty("--pill-sheen", gesture.sheen);
+    }
+    const nearest = Math.round(gesture.position / gesture.width);
+    if (nearest !== gesture.nearest) {
+      navButtons[gesture.nearest]?.classList.remove("nav-near");
+      navButtons[nearest].classList.add("nav-near");
+      gesture.nearest = nearest;
+    }
+  });
 });
 
 function finishNavGesture(event, commit) {
@@ -1770,11 +1874,12 @@ function finishNavGesture(event, commit) {
   if (!gesture || event.pointerId !== gesture.id) return;
   navGesture = undefined;
   navGlass.classList.remove("nav-held", "nav-dragging");
-  gesture.buttons.forEach((button) => button.classList.remove("nav-near"));
+  navButtons[gesture.nearest]?.classList.remove("nav-near");
   if (!gesture.dragging) return;
+  if (gesture.frame) cancelAnimationFrame(gesture.frame);
   suppressNavClick = commit;
   if (commit) {
-    const target = gesture.buttons[Math.round(gesture.position / gesture.width)].dataset.tab;
+    const target = navButtons[Math.round(gesture.position / gesture.width)].dataset.tab;
     if (target !== tab) navigate(target);
     setTimeout(() => { suppressNavClick = false; }, 250);
   }
