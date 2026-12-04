@@ -6,7 +6,8 @@ const MMIS_ANDROID =
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_ACCOUNT = "https://diary-mmis.onrender.com/?mmis=account";
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
+const INTRO_KEY = "diary.intro.v1";
 
 const $ = (s) => document.querySelector(s),
   icon = (n) =>
@@ -195,7 +196,7 @@ function render() {
     b.innerHTML = icon(ic) + label;
     b.classList.toggle("active", tab === id);
     b.setAttribute("aria-current", tab === id ? "page" : "false");
-    if (tab === id) $("#pill").style.transform = `translateX(${i * 100}%)`;
+    if (tab === id) $("#pill").style.setProperty("--pill-stop", `${i * 100}%`);
   });
   $("#pill").style.opacity = tab === "settings" ? "0" : "1";
   if (tab === "groups") renderGroups();
@@ -887,6 +888,93 @@ function validateBackup(text) {
   return clean;
 }
 
+const navGlass = $(".nav");
+const navPill = $("#pill");
+let navGesture;
+let suppressNavClick = false;
+
+navGlass.addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || event.button !== 0 || !event.target.closest("[data-tab].active")) return;
+  const width = navPill.offsetWidth;
+  if (!width) return;
+  const buttons = [...navGlass.querySelectorAll("[data-tab]")];
+  const selected = buttons.findIndex((button) => button.dataset.tab === tab);
+  if (selected === -1) return;
+  navGesture = { id: event.pointerId, startX: event.clientX, startY: event.clientY,
+    width, buttons, selected, position: selected * width, dragging: false,
+    lastX: event.clientX, lastTime: event.timeStamp, velocity: 0 };
+  navGlass.classList.add("nav-held");
+});
+
+navGlass.addEventListener("pointermove", (event) => {
+  const gesture = navGesture;
+  if (!gesture || event.pointerId !== gesture.id) return;
+  const dx = event.clientX - gesture.startX;
+  if (!gesture.dragging) {
+    if (Math.abs(dx) < 8) return;
+    if (Math.abs(dx) < Math.abs(event.clientY - gesture.startY)) return;
+    gesture.dragging = true;
+    navGlass.setPointerCapture(event.pointerId);
+    navGlass.classList.add("nav-dragging");
+  }
+  const max = (gesture.buttons.length - 1) * gesture.width;
+  const position = gesture.selected * gesture.width + dx;
+  const previous = gesture.position;
+  gesture.position = Math.max(0, Math.min(max, position));
+  const elapsed = Math.max(8, event.timeStamp - gesture.lastTime);
+  const velocity = (event.clientX - gesture.lastX) / elapsed;
+  gesture.velocity = 0.6 * gesture.velocity + 0.4 * velocity;
+  gesture.lastX = event.clientX;
+  gesture.lastTime = event.timeStamp;
+  const pull = Math.min(1, Math.abs(dx) / (gesture.width * 0.65));
+  const stretch = Math.min(0.33, 0.12 + pull * 0.11 + Math.abs(gesture.velocity) * 0.07);
+  const drift = Math.sign(gesture.velocity || dx) * (3 + 9 * stretch);
+  const overhang = (position - gesture.position) * 0.12;
+  const drawAt = gesture.position + (previous !== gesture.position ? drift : 0)
+    + Math.max(-7, Math.min(7, overhang));
+  navPill.style.setProperty("--pill-x", `${drawAt}px`);
+  navPill.style.setProperty("--pill-stretch", String(1 + stretch));
+  navPill.style.setProperty("--pill-lift", String(1.11 - stretch * 0.41));
+  navPill.style.setProperty("--pill-sheen", dx > 0 ? "70%" : "30%");
+  const nearest = Math.round(gesture.position / gesture.width);
+  gesture.buttons.forEach((button, index) => button.classList.toggle("nav-near", index === nearest));
+});
+
+function finishNavGesture(event, commit) {
+  const gesture = navGesture;
+  if (!gesture || event.pointerId !== gesture.id) return;
+  navGesture = undefined;
+  navGlass.classList.remove("nav-held", "nav-dragging");
+  gesture.buttons.forEach((button) => button.classList.remove("nav-near"));
+  if (!gesture.dragging) return;
+  suppressNavClick = commit;
+  if (commit) {
+    const target = gesture.buttons[Math.round(gesture.position / gesture.width)].dataset.tab;
+    if (target !== tab) navigate(target);
+    setTimeout(() => { suppressNavClick = false; }, 250);
+  }
+  requestAnimationFrame(() => {
+    if (navGesture?.dragging) return;
+    for (const property of ["--pill-x", "--pill-stretch", "--pill-lift", "--pill-sheen"])
+      navPill.style.removeProperty(property);
+  });
+}
+
+navGlass.addEventListener("pointerup", (event) => finishNavGesture(event, true));
+navGlass.addEventListener("pointercancel", (event) => finishNavGesture(event, false));
+navGlass.addEventListener("lostpointercapture", (event) => {
+  if (event.target === navGlass) finishNavGesture(event, false);
+});
+navGlass.addEventListener("pointerleave", (event) => {
+  if (!navGesture?.dragging) finishNavGesture(event, false);
+});
+navGlass.addEventListener("click", (event) => {
+  if (!suppressNavClick || event.detail === 0) return;
+  suppressNavClick = false;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+
 document.addEventListener("click", (e) => {
   let b = e.target.closest("button");
   if (!b) return;
@@ -975,7 +1063,44 @@ document.addEventListener("click", (e) => {
       break;
   }
 });
+const diaryIntro = $("#diary-intro");
+let introTimer;
+let introExitTimer;
+
+function dismissDiaryIntro() {
+  if (!diaryIntro || diaryIntro.hidden) return false;
+  clearTimeout(introTimer);
+  if (!diaryIntro.classList.contains("intro-exiting")) {
+    diaryIntro.classList.add("intro-exiting");
+    introExitTimer = setTimeout(() => { diaryIntro.hidden = true; }, 340);
+  }
+  return true;
+}
+
+function startDiaryIntro() {
+  if (!diaryIntro) return;
+  try {
+    if (localStorage.getItem(INTRO_KEY)) return;
+    localStorage.setItem(INTRO_KEY, "shown");
+  } catch {
+    // The animation can still play when persistent storage is unavailable.
+  }
+  if (!store.motion || matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      new URLSearchParams(location.search).has("mmis")) return;
+  diaryIntro.hidden = false;
+  introTimer = setTimeout(dismissDiaryIntro, 1230);
+  diaryIntro.addEventListener("click", dismissDiaryIntro, { once: true });
+  document.addEventListener("keydown", (event) => {
+    if (!diaryIntro.hidden && (event.key === "Escape" || event.key === "Tab")) {
+      dismissDiaryIntro();
+      clearTimeout(introExitTimer);
+      diaryIntro.hidden = true;
+    }
+  });
+}
+
 globalThis.diaryBack = () => {
+  if (dismissDiaryIntro()) return true;
   if (modal.open) modal.close();
   else if (tab === "settings") navigate(last);
   else if (tab !== "home") navigate("home");
@@ -983,6 +1108,7 @@ globalThis.diaryBack = () => {
   return true;
 };
 render();
+startDiaryIntro();
 if (
   !globalThis.DiaryAndroid &&
   "serviceWorker" in navigator &&

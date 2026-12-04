@@ -119,6 +119,46 @@ class Smoke(unittest.TestCase):
         expect(page.locator(".teacher").first).to_have_text("Иванова Елена Викторовна")
         self.assertTrue(page.evaluate("document.fonts.ready.then(() => document.fonts.check('700 14px Manrope', 'Дневник'))"))
 
+    def test_drag_glass_indicator_selects_tab(self):
+        page = self.page
+        home = page.get_by_role("button", name="Главная", exact=True).bounding_box()
+        groups = page.get_by_role("button", name="Группы", exact=True).bounding_box()
+        y = home["y"] + home["height"] / 2
+        start = home["x"] + home["width"] / 2
+        end = groups["x"] + groups["width"] / 2
+        input = self.context.new_cdp_session(page)
+        input.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
+        input.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": start, "y": y}]})
+        self.assertGreater(float(page.locator("#pill").evaluate(
+            "(pill) => getComputedStyle(pill).getPropertyValue('--pill-stretch')"
+        )), 1.08)
+        for step in range(1, 9):
+            input.send("Input.dispatchTouchEvent", {
+                "type": "touchMove", "touchPoints": [{"x": start + (end - start) * step / 8, "y": y}],
+            })
+        expect(page.locator(".nav")).to_have_class("nav glass nav-held nav-dragging")
+        self.assertGreater(float(page.locator("#pill").evaluate(
+            "(pill) => pill.style.getPropertyValue('--pill-stretch')"
+        )), 1.2)
+        input.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        expect(page.get_by_role("heading", name="Группы", level=1, exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Группы", exact=True)).to_have_attribute("aria-current", "page")
+
+    def test_intro_appears_once_and_can_be_dismissed(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="no-preference")
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.clock.install(time="2026-12-03T11:00:00Z")
+        page.clock.pause_at("2026-12-03T11:00:01Z")
+        page.goto(self.origin + "/docs/")
+        intro = page.locator("#diary-intro")
+        expect(intro).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(intro).to_be_hidden()
+        page.reload()
+        expect(page.get_by_role("heading", name="Дневник")).to_be_visible()
+        expect(intro).to_be_hidden()
+
     def test_csv_and_backup(self):
         page = self.page
         self.settings()
