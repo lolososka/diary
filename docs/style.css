@@ -1195,7 +1195,6 @@ html::-webkit-scrollbar, body::-webkit-scrollbar,
   justify-content: space-between;
   gap: 10px;
   min-height: 48px;
-  margin-bottom: 6px;
   padding: 8px 12px;
   border-radius: 14px;
 }
@@ -1203,6 +1202,41 @@ html::-webkit-scrollbar, body::-webkit-scrollbar,
 .profile-grade > span:first-child { display: grid; gap: 3px; overflow-wrap: anywhere; }
 .profile-grade strong { font-size: 13px; }
 .profile-grade .grade { flex-shrink: 0; }
+.profile-grade-list { display: grid; gap: 6px; }
+.profile-grades .bar { flex-wrap: wrap; }
+.profile-metric dd { overflow-wrap: anywhere; }
+.profile-metric dt { overflow-wrap: anywhere; }
+.install-link {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: none;
+}
+.hosted-entry + .entry-actions .web-login {
+  justify-content: center;
+  min-height: 44px;
+}
+header { gap: 8px; }
+header > :first-child { min-width: 0; }
+
+@media (max-width: 430px) {
+  .web-client input, .web-client select, .web-client textarea { font-size: 16px; }
+}
+
+@media (max-width: 365px) {
+  .header-actions { gap: 4px; }
+  .header-actions .iconbtn { width: 42px; height: 42px; }
+  .profile-metric { padding: 10px 11px; }
+  [data-view="search"] h1 { font-size: 22px; }
+}
+
+@media (min-width: 920px) {
+  .web-client .app { max-width: 920px; }
+  .web-client .profile-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .web-client .profile-metric:first-child { grid-column: auto; }
+  .web-client .profile-grade-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+}
 
 .nav.glass {
   --dock-tint: #22222256;
