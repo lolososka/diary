@@ -129,7 +129,7 @@ class Smoke(unittest.TestCase):
         page.mouse.move(groups["x"] + groups["width"] / 2, y, steps=8)
         expect(page.locator(".nav")).to_have_class("nav glass nav-held nav-dragging")
         page.mouse.up()
-        expect(page.get_by_role("heading", name="Группы")).to_be_visible()
+        expect(page.get_by_role("heading", name="Группы", level=1, exact=True)).to_be_visible()
         expect(page.get_by_role("button", name="Группы", exact=True)).to_have_attribute("aria-current", "page")
 
     def test_csv_and_backup(self):
