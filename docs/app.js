@@ -6,7 +6,7 @@ const MMIS_ANDROID =
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.23";
+const VERSION = "1.1.24";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -141,8 +141,9 @@ function notify(s) {
 }
 function dayLessons(d) {
   if (tab === "schedule" && viewedSchedule) {
-    const list = viewedSchedule.days[daykey(d)];
-    return list || (viewedSchedule.source === "Расписание ММИС" ? [] : null);
+    const day = daykey(d);
+    const { days, from, to, source } = viewedSchedule;
+    return days[day] ?? (source === "Расписание ММИС" && day >= from && day <= to ? [] : null);
   }
   const k = group().id + "@" + daykey(d);
   if (group().id === mmisGroupId && store.mmisSchedule) {
@@ -265,6 +266,8 @@ function updateMmisScreen(section) {
     const gradesChanged = changedMmisData.has("grades");
     changedMmisData.clear();
     if (journalChanged) renderFlame();
+    if (modal.open && (journalChanged || gradesChanged))
+      modal.querySelector("#study-report")?.dispatchEvent(new Event("diary:grades-updated"));
     if ((tab === "home" && (journalChanged || scheduleChanged)) ||
         (tab === "schedule" && !viewedSchedule && (scheduleChanged || journalChanged)) ||
         (tab === "profile" && (journalChanged || gradesChanged)) ||
@@ -480,7 +483,9 @@ function openScheduleView(name, days, source) {
   const dates = Object.keys(days).sort();
   const currentDay = daykey(today());
   const first = dates.find((day) => day >= currentDay) || dates.at(-1);
-  viewedSchedule = { name, days, source, date: new Date(first + "T12:00:00") };
+  viewedSchedule = {
+    name, days, source, from: dates[0], to: dates.at(-1), date: new Date(first + "T12:00:00"),
+  };
   navigate("schedule");
 }
 
@@ -567,7 +572,7 @@ function attendanceStats(journal) {
       paused = false;
     }
   }
-  const stats = total ? { total, missed, duties, streak, paused, breakdown } : null;
+  const stats = days.length ? { total, missed, duties, streak, paused, breakdown } : null;
   attendanceCache.set(journal, stats);
   return stats;
 }
@@ -599,7 +604,7 @@ function renderProfile() {
   const subjects = [...new Set(marks.map(({ subject }) => subject))].sort((a, b) => a.localeCompare(b, "ru"));
   if (!subjects.includes(profileSubject)) profileSubject = "";
   const canRefresh = session?.connected && session.grades;
-  const absenceNote = stats && `${stats.missed} из ${stats.total} ч${attendance.complete ? "" : " по доступным данным"}`;
+  const absenceNote = stats?.total ? `${stats.missed} из ${stats.total} ч${attendance.complete ? "" : " по доступным данным"}` : "";
   const status = profileRefresh ? "Обновляю зачётку…" : session?.expired
     ? "Войди снова, чтобы обновить данные." : profileGradeNotice || (gradebookMarks.length ? "" : gradebook
       ? "В зачётке пока нет оценок." : canRefresh ? "Зачётка ещё не загружена." : session?.connected
@@ -608,8 +613,8 @@ function renderProfile() {
     <dl class="profile-metrics">
       ${metric("Средний балл", average === null ? "—" : numberText(average, officialAverage === null ? 2 : 8),
         averageSource)}
-      ${metric("Пропуски", stats ? numberText(100 * stats.missed / stats.total) + "%" : "—", absenceNote)}
-      ${metric("Наряды", stats ? stats.duties : "—", "Дни с отметкой Д")}
+      ${metric("Пропуски", stats?.total ? numberText(100 * stats.missed / stats.total) + "%" : "—", absenceNote)}
+      ${metric("Наряды", stats?.total ? stats.duties : "—", "Дни с отметкой Д")}
     </dl>
     ${stats?.missed ? `<p class="note attendance-breakdown">Часы пропусков · Д ${stats.breakdown.duty} · ОК ${stats.breakdown.ok} · СО ${stats.breakdown.so}${stats.breakdown.other ? ` · другие ${stats.breakdown.other}` : ""}</p>` : ""}
     <button class="secondary study-entry" type="button" data-action="studyChat" aria-haspopup="dialog">${icon("book")} Помощник Diary</button>
@@ -696,7 +701,9 @@ async function refreshProfileGradebook(session) {
 
 function renderFlame() {
   const button = $("#flame");
+  const message = $("#flame-message");
   button.hidden = hasMmisAccount && !currentMmisSession?.connected;
+  if (button.hidden) message.textContent = "";
   const stats = attendanceStats(store.mmisJournal);
   const days = stats?.streak ?? 0;
   const reached = flameMilestones.findLast(([goal]) => goal <= days);
@@ -708,6 +715,7 @@ function renderFlame() {
     button.querySelector("span").textContent = stats ? days : "–";
     button.setAttribute("aria-label", description);
   }
+  if (message.textContent) updateFlameMessage(stats);
 }
 
 const flameMilestones = [
@@ -716,15 +724,20 @@ const flameMilestones = [
   [180, "jade"], [210, "ember"], [240, "prism"], [270, "nova"], [300, "diamond"],
 ];
 
-function showFlameMessage() {
-  const button = $("#flame");
+function updateFlameMessage(stats) {
   const message = $("#flame-message");
-  const stats = attendanceStats(store.mmisJournal);
   const next = stats && flameMilestones.find(([goal]) => goal > stats.streak)?.[0];
-  message.textContent = !stats ? "Огонёк появится после загрузки журнала." :
+  const text = !stats ? "Огонёк появится после загрузки журнала." :
     stats.paused ? "Твой огонёк потух, но не погас" :
       next ? `${stats.streak} дн. без СО · следующий цвет на ${next}-й день` :
         `${stats.streak} дн. без СО · высший уровень`;
+  if (message.textContent !== text) message.textContent = text;
+}
+
+function showFlameMessage() {
+  const button = $("#flame");
+  const stats = attendanceStats(store.mmisJournal);
+  updateFlameMessage(stats);
   if (stats && store.motion && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     const flame = button.querySelector("svg");
     for (const animation of flame.getAnimations()) animation.cancel();
@@ -872,6 +885,7 @@ function activateMmisSession(session) {
   }
   currentMmisSession = session;
   if (accountChanged) {
+    $("#flame-message").textContent = "";
     if (modal.querySelector(".study-dialog") && modal.open) modal.close();
     automaticRefreshAt.clear();
     profileSubject = "";
@@ -895,7 +909,9 @@ function showNativeEntry() {
     <div class="entry-actions"><button class="primary" data-action="mmisDirectLogin">Войти в ММИС</button></div>`);
 }
 
+let checkingHostedSession;
 function startHostedDiary() {
+  if (checkingHostedSession) return;
   const entry = new URLSearchParams(location.search).get("mmis");
   if (entry) history.replaceState(null, "", location.pathname);
   let remembered = false;
@@ -904,13 +920,15 @@ function startHostedDiary() {
   } catch {}
   const offered = !remembered && !modal.open;
   if (offered) showHostedEntry();
-  mmisSession().then((session) => {
+  const previousScope = currentMmisSession?.scope;
+  checkingHostedSession = mmisSession().then((session) => {
     if (session.connected) {
       try {
         localStorage.setItem(browserAccountKey, "yes");
       } catch {}
       if (modal.open && modal.querySelector(".hosted-entry")) modal.close();
-      if (session.admin && document.querySelector('meta[name="diary-entry"][content="admin"]')) {
+      if (session.scope === previousScope) refreshMmisData(session);
+      if (!previousScope && session.admin && document.querySelector('meta[name="diary-entry"][content="admin"]')) {
         navigate("settings");
         showAdminPanel();
       }
@@ -919,7 +937,9 @@ function startHostedDiary() {
     try { localStorage.removeItem(browserAccountKey); } catch {}
     if (!modal.open || modal.querySelector(".hosted-entry")) showHostedEntry(session.providers);
   }).catch(() => {
-    if (!modal.open) showHostedEntry(null);
+    if (!modal.open && !currentMmisSession?.connected) showHostedEntry(null);
+  }).finally(() => {
+    checkingHostedSession = undefined;
   });
 }
 
@@ -937,7 +957,12 @@ function showHostedEntry(providers) {
 }
 
 function refreshMmisData(session) {
-  const now = Date.now();
+  const currentDay = today();
+  if (tab === "home" && daykey(currentDay) !== daykey(date)) {
+    date = currentDay;
+    renderSchedule();
+  }
+  const now = +currentDay;
   function refresh(section, snapshot, minutes, fetchLatest) {
     const savedAt = Date.parse(snapshot?.at) || 0;
     const lastAttempt = automaticRefreshAt.get(section) ?? -Infinity;
@@ -992,9 +1017,11 @@ function journalForDay(date, lessons) {
   const bySubject = new Map();
   for (const lesson of lessons) {
     if (lesson.free) continue;
-    const subject = subjectKey(lesson.name);
-    if (!bySubject.has(subject)) bySubject.set(subject, []);
-    bySubject.get(subject).push(lesson);
+    const subjects = new Set([lesson.name, ...lesson.name.split(/\s+\/\s+/)].map(subjectKey));
+    for (const subject of subjects) {
+      if (!bySubject.has(subject)) bySubject.set(subject, []);
+      bySubject.get(subject).push(lesson);
+    }
   }
   for (const mark of marks) {
     const subject = subjectKey(mark.subject);
@@ -1002,7 +1029,8 @@ function journalForDay(date, lessons) {
     if (!candidates) continue;
     if (candidates.length > 1 && mark.teacher) {
       const surname = subjectKey(mark.teacher).split(" ")[0];
-      candidates = candidates.filter((lesson) => subjectKey(lesson.teacher || "").split(" ")[0] === surname);
+      candidates = candidates.filter((lesson) => (lesson.teacher || "").split(/\s+\/\s+/)
+        .some((teacher) => subjectKey(teacher).split(" ")[0] === surname));
     }
     if (candidates.length !== 1) continue;
     const number = candidates[0].number;
@@ -1067,6 +1095,13 @@ function refreshMmisJournal(session) {
   return promise;
 }
 
+const schoolDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow" });
+function schoolYearStart(date) {
+  const day = schoolDate.format(date);
+  const year = Number(day.slice(0, 4));
+  return `${day.slice(5, 7) < "09" ? year - 1 : year}-09-01`;
+}
+
 async function fetchMmisJournal(session, signal) {
   const accountKey = "diary.mmis.v1." + session.scope;
   const response = await fetch("/api/mmis/journal", { cache: "no-store", signal });
@@ -1080,7 +1115,6 @@ async function fetchMmisJournal(session, signal) {
   const latest = journalSnapshot({ ...data, priorAttendanceDays: undefined }, new Date().toISOString());
   if (signal.aborted || storageKey !== accountKey) return null;
   const previous = store.mmisJournal;
-  const schoolYearStart = (d) => `${d.getFullYear() - (d.getMonth() < 8 ? 1 : 0)}-09-01`;
   const boundary = schoolYearStart(today());
   if (!latest.complete && previous?.complete && previous.attendanceDays &&
       schoolYearStart(new Date(previous.at)) === boundary)
@@ -1492,10 +1526,9 @@ function subjectGradeSources() {
   for (const mark of store.mmisJournal?.marks ?? []) {
     if (!mark.attendance) addMark(mark.subject, "journal", mark);
   }
-  const gradebook = store.mmisGrades || (!currentMmisSession?.connected && store.importedGrades);
-  for (const { subject, teacher, marks } of gradebook?.subjects ?? []) {
-    for (const mark of marks) {
-      addMark(subject, store.mmisGrades ? "gradebook" : "imported", { ...mark, teacher: mark.teacher || teacher });
+  for (const [gradebook, source] of [[store.mmisGrades, "gradebook"], [store.importedGrades, "imported"]]) {
+    for (const { subject, teacher, marks } of gradebook?.subjects ?? []) {
+      for (const mark of marks) addMark(subject, source, { ...mark, teacher: mark.teacher || teacher });
     }
   }
   const groupPrefix = group().id + "@";
@@ -1525,24 +1558,22 @@ function neededText(count) {
 }
 
 function subjectGradesDialog(name) {
-  const all = subjectGradeSources();
-  const exact = all.get(subjectKey(name));
-  const parts = exact ? [exact] : [...new Set(name.split(/\s+\/\s+/).map((part) => all.get(subjectKey(part))).filter(Boolean))];
-  const subjects = parts.length ? parts : [{ name, sources: {} }];
   const choices = (values) => values.map((value, index) => `<option value="${index}">${esc(value)}</option>`).join("");
   showModal(`<div class="study-dialog">
     ${studyHeader(name)}
-    ${subjects.length > 1 ? `<select class="input" id="study-subject" aria-label="Предмет">${choices(subjects.map(({ name }) => name))}</select>` : ""}
+    <select class="input hidden" id="study-subject" aria-label="Предмет"></select>
     <div id="study-report"></div>
     <button class="secondary study-entry" type="button" id="study-ask">${icon("book")} Спросить помощника</button>
   </div>`);
   const report = $("#study-report");
-  let subject = subjects[0];
+  const picker = $("#study-subject");
+  let subjects, subject;
   let source = "";
+  let selectedSource = "";
   let target = 4;
   const draw = () => {
     const sources = Object.keys(gradeSourceNames).filter((key) => subject.sources[key]);
-    if (!sources.includes(source)) source = sources[0] || "";
+    source = sources.includes(selectedSource) ? selectedSource : sources[0] || "";
     const marks = [...(subject.sources[source] || [])].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
     const stats = gradeStats(marks);
     const partial = source === "journal" && store.mmisJournal?.complete === false;
@@ -1572,7 +1603,7 @@ function subjectGradesDialog(name) {
     if (selectSource) {
       selectSource.value = String(sources.indexOf(source));
       selectSource.onchange = () => {
-        source = sources[Number(selectSource.value)];
+        selectedSource = sources[Number(selectSource.value)];
         draw();
         $("#study-source")?.focus();
       };
@@ -1591,14 +1622,27 @@ function subjectGradesDialog(name) {
       forecast();
     }
   };
-  const picker = $("#study-subject");
-  if (picker) picker.onchange = () => {
+  picker.onchange = () => {
     subject = subjects[Number(picker.value)];
-    source = "";
+    selectedSource = "";
     draw();
   };
   $("#study-ask").onclick = () => studyChatDialog(subject, source, target, () => subjectGradesDialog(name));
-  draw();
+  const refresh = () => {
+    const all = subjectGradeSources();
+    const exact = all.get(subjectKey(name));
+    const parts = exact ? [exact] : [...new Set(name.split(/\s+\/\s+/).map((part) => all.get(subjectKey(part))).filter(Boolean))];
+    subjects = parts.length ? parts : [{ name, sources: {} }];
+    subject = subjects.find((item) => item.name === subject?.name) || subjects[0];
+    picker.innerHTML = choices(subjects.map((item) => item.name));
+    picker.value = String(subjects.indexOf(subject));
+    picker.classList.toggle("hidden", subjects.length < 2);
+    const focused = document.activeElement?.id;
+    draw();
+    if (focused === "study-source" || focused === "study-goal") document.getElementById(focused)?.focus();
+  };
+  report.addEventListener("diary:grades-updated", refresh);
+  refresh();
 }
 
 function studyChatDialog(initial, initialSource, initialTarget = 4, back) {
@@ -1651,7 +1695,9 @@ function studyChatDialog(initial, initialSource, initialTarget = 4, back) {
   modal.addEventListener("close", () => controller?.abort(), { once: true });
 
   const answer = (question) => {
-    const subject = subjects[Number(picker?.value)];
+    const selected = subjects[Number(picker?.value)];
+    const fresh = subjectGradeSources();
+    const subject = selected ? fresh.get(subjectKey(selected.name)) || selected : undefined;
     if (!subject) return "Пока нет загруженных оценок. Когда они появятся, выбери предмет или открой пару в расписании.";
     const preferred = subject.name === initial?.name ? initialSource : undefined;
     const source = preferred && preferred !== "gradebook" ? preferred :
@@ -1661,16 +1707,29 @@ function studyChatDialog(initial, initialSource, initialTarget = 4, back) {
     const stats = gradeStats(marks);
     const average = stats.average === null ? "Цифровых оценок ещё нет." : `Средний балл ${subjectAverage.format(stats.average)}. Числовых оценок: ${stats.count}.`;
     const label = `${subject.name} · ${gradeSourceNames[source]}.\n`;
-    const goal = question.match(/(?:до|цель|балл)\s*[:=]?\s*([2-5](?:[.,]\d{1,2})?)(?![\d.,])/iu);
+    const goal = question.match(/(?:до|цель|балл)\s*[:=]?\s*(-?\d+(?:[.,]\d+)?)/iu);
     const kind = goal ? question.replace(goal[0], "") : question;
     const asksFours = /(?:четв[её]рок|четв[её]рки|четв[её]рку|(?:^|\s)4(?:\s|$))/iu.test(kind);
     const asksFives = /(?:пят[её]рок|пят[её]рки|пят[её]рку|(?:^|\s)5(?:\s|$))/iu.test(kind);
     if (/какие|список|последн/iu.test(question))
       return label + `Оценки: ${marks.slice(0, 20).map((mark) => mark.label || mark.value).join(", ")}. ${average}`;
-    if (goal || asksFours || asksFives || /сколько|нужно|поднять|хватит/iu.test(question)) {
+    const planning = goal || /надо|нужно|поднять|хватит/iu.test(question);
+    if (!planning && /сколько/iu.test(question) && /у меня|сейчас|всего|оценок/iu.test(question)) {
+      if (!asksFours && !asksFives) return label + average;
+      const selected = [4, 5].filter((value) => value === 4 ? asksFours : asksFives);
+      return label + selected.map((value) => {
+        const count = marks.filter((mark) => mark.value === value).length;
+        return `${value === 4 ? "Четвёрки" : "Пятёрки"} · ${count}`;
+      }).join("\n");
+    }
+    if (planning || asksFours || asksFives || /сколько/iu.test(question)) {
+      if (goal) {
+        const requested = Number(goal[1].replace(",", "."));
+        if (!(requested >= 2 && requested <= 5)) return "Выбери цель от 2 до 5.";
+        if (/[.,]\d{3}/u.test(goal[1])) return "Укажи цель с точностью до двух знаков после запятой.";
+        target = requested;
+      }
       if (source === "gradebook") return label + "В зачётке итоговые отметки. Поднять средний по урокам можно будет посчитать по текущим оценкам.";
-      if (goal) target = Number(goal[1].replace(",", "."));
-      if (target > 5) return "Выбери цель от 2 до 5.";
       const values = asksFours === asksFives ? [4, 5] : asksFours ? [4] : [5];
       const estimates = values.map((value) => {
         const count = marksNeeded(stats, value, target);
@@ -2474,6 +2533,11 @@ document.addEventListener("click", (e) => {
     case "studyChat":
       studyChatDialog();
       break;
+    case "groups":
+      searchKind = "group";
+      searchQuery = "";
+      navigate("search");
+      break;
     case "search":
       navigate("search");
       break;
@@ -2624,6 +2688,9 @@ if (hostedMmis) {
   startHostedDiary();
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) startHostedDiary();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && currentMmisSession?.connected) startHostedDiary();
   });
 } else if (hasMmisAccount) {
   const entry = new URLSearchParams(location.search).get("mmis");
