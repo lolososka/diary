@@ -309,17 +309,16 @@ function renderSchedule(keepWeek = false) {
       const selected = daykey(d) === daykey(date);
       html += `<button class="day ${status.cls} ${selected ? "active" : ""} ${daykey(d) === daykey(today()) ? "today" : ""}" data-date="${daykey(d)}" aria-pressed="${selected}" aria-label="${esc(fmt(d, { weekday: "long", day: "numeric", month: "long" }))}, ${status.label}"><small>${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][i]}</small>${d.getDate()}<small class="pair-count" aria-hidden="true">${status.count ?? "·"}</small></button>`;
     }
-    html +=
-      '</div><div class="weeklegend"><span><i></i>Нет пар</span><span><i></i>1–2 пары</span><span><i></i>4 пары</span></div>';
+    html += "</div>";
   }
   html += `</section>${browsing ? '<button class="secondary compact back-to-own" data-action="ownSchedule">Моё расписание</button>' : ""}<div class="schedule-content">`;
   const contentStart = html.length;
-  html += `<section class="agenda" aria-labelledby="day-heading"><div class="bar agenda-head"><h2 id="day-heading">${esc(heading)}</h2>${!browsing && !isHome && ls.some((l) => !l.free) ? '<span class="muted">Оценки</span>' : ""}</div>`;
+  html += `<section class="agenda" aria-labelledby="day-heading"><div class="bar agenda-head"><h2 id="day-heading">${esc(heading)}</h2></div>`;
   if (!ls.some((l) => !l.free))
     html +=
       dayLessons(date) === null
         ? browsing
-          ? `<div class="empty">${icon("calendar")}<p>В копии нет расписания на эту дату</p></div>`
+          ? `<div class="empty">${icon("calendar")}<p>Расписание на эту дату недоступно</p></div>`
           : `<div class="empty">${icon("calendar")}<p>Расписание не добавлено</p>${browserApp && isHome
             ? `<div class="actions empty-actions"><button class="primary" data-action="search">Выбрать группу</button><button class="secondary" data-action="importData">Импорт CSV</button>
                 ${hasMmisAccount ? (!currentMmisSession?.connected ? '<button class="secondary" data-action="mmisAccount">Войти в ММИС</button>' : "") : webLoginLink()}</div>`
@@ -341,12 +340,7 @@ function renderSchedule(keepWeek = false) {
     const open = tag === "button" ? ` type="button" data-action="subjectGrades" data-subject="${esc(l.name)}" aria-haspopup="dialog"` : "";
     html += `<${tag}${open} class="lesson ${l.free ? "free" : ""}"><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
   });
-  const source = browsing ? "" : store.syncedDays[key()]
-        ? "Источник · MMIS"
-        : store.imports[key()]
-          ? "Источник · CSV"
-          : "";
-  html += `${source && (!isHome || !isMmisGroup) ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
+  html += `${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
   const week = keepWeek ? main.querySelector(".week") : null;
   if (week?.dataset.week === daykey(monday)) {
     main.querySelector(".schedule-content").innerHTML = html.slice(contentStart);
@@ -378,9 +372,12 @@ function selectWeekPill(week) {
 function renderScheduleSearch() {
   const kinds = Object.entries(scheduleKinds).map(([id, name]) =>
     `<button data-kind="${id}" aria-pressed="${id === searchKind}">${name}</button>`).join("");
+  const searchPlaceholder = {
+    group: "Название группы", teacher: "Имя или фамилия", room: "Номер аудитории",
+  }[searchKind];
   main.innerHTML = `
     <div class="schedule-kinds glass" aria-label="Вид расписания" role="group">${kinds}</div>
-    <input class="input" id="schedule-search" type="search" placeholder="Введи название или имя" aria-label="Поиск в списке" value="${esc(searchQuery)}">
+    <input class="input" id="schedule-search" type="search" placeholder="${searchPlaceholder}" aria-label="Поиск расписания" value="${esc(searchQuery)}">
     <p id="search-status" class="note" role="status"></p><div id="schedule-results"></div>`;
   let searchFrame = 0;
   $("#schedule-search").oninput = (event) => {
@@ -591,6 +588,7 @@ function renderProfile() {
     .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
   const lessonMarks = gradebookMarks.length ? [] : attendance?.marks.filter((mark) => !mark.attendance) ?? [];
   const marks = gradebookMarks.length ? gradebookMarks : lessonMarks;
+  const marksTitle = imported ? "Импортированные оценки" : lessonMarks.length ? "Оценки за занятия" : "Зачётная книжка";
   const scores = gradebookMarks.filter(({ value }) => Number.isFinite(value));
   const profileAverage = store.mmisAverage?.value ?? null;
   const gradebookAverage = gradebook?.average ?? null;
@@ -619,11 +617,10 @@ function renderProfile() {
     ${stats?.missed ? `<p class="note attendance-breakdown">Часы пропусков · Д ${stats.breakdown.duty} · ОК ${stats.breakdown.ok} · СО ${stats.breakdown.so}${stats.breakdown.other ? ` · другие ${stats.breakdown.other}` : ""}</p>` : ""}
     <button class="secondary study-entry" type="button" data-action="studyChat" aria-haspopup="dialog">${icon("book")} Помощник Diary</button>
     <section class="profile-grades" aria-labelledby="profile-grades-title">
-      <div class="bar"><h2 id="profile-grades-title">${imported ? "Импортированные оценки" : "Зачётная книжка"}</h2>
+      <div class="bar"><h2 id="profile-grades-title">${marksTitle}</h2>
         ${canRefresh ? '<button class="secondary compact" id="profile-grade-refresh">Обновить</button>' : ""}</div>
       <p class="note profile-grade-status" id="profile-grade-status" role="status">${esc(status)}</p>
       ${session?.expired ? '<button class="secondary" data-action="mmisDirectLogin">Войти в ММИС</button>' : ""}
-      ${lessonMarks.length ? '<h3 class="profile-lesson-marks">Оценки за занятия</h3>' : ""}
       ${subjects.length > 1 ? `<select class="input gradebook-filter" id="profile-subject" aria-label="Дисциплина">
         <option value="">Все дисциплины</option>${subjects.map((subject) =>
           `<option value="${esc(subject)}">${esc(subject)}</option>`).join("")}</select>` : ""}
@@ -829,7 +826,7 @@ function openMmis() {
   if (globalThis.DiaryAndroid?.openMmis?.()) return;
   const target = globalThis.DiaryAndroid ? "" : 'target="_blank"';
   showModal(`<h2>ММИС — Расписание</h2>
-    <p class="note">Открой официальное приложение ММИС на телефоне. Выбери своё учебное заведение и войди, чтобы увидеть личные оценки.</p>
+    <p class="note">Выбери учебное заведение и войди.</p>
     <a class="setting setting-action" href="${MMIS_ANDROID}" ${target} rel="noopener noreferrer"><span>Android · Google Play</span>${icon("external")}</a>
     <a class="setting setting-action" href="${MMIS_RUSTORE}" ${target} rel="noopener noreferrer"><span>Android · RuStore</span>${icon("external")}</a>
     ${globalThis.DiaryAndroid ? "" : `<a class="setting setting-action" href="${MMIS_IOS}" ${target} rel="noopener noreferrer"><span>iPhone · App Store</span>${icon("external")}</a>`}
@@ -904,8 +901,7 @@ function activateMmisSession(session) {
 }
 
 function showNativeEntry() {
-  showModal(`<div class="entry-intro">${icon("book")}<h2>Вход в Diary</h2>
-    <p class="note">Войди через ММИС, чтобы открыть личные оценки и расписание.</p></div>
+  showModal(`<div class="entry-intro">${icon("book")}<h2>Вход в Diary</h2></div>
     <div class="entry-actions"><button class="primary" data-action="mmisDirectLogin">Войти в ММИС</button></div>`);
 }
 
@@ -948,10 +944,8 @@ function showHostedEntry(providers) {
   const signIn = provider
     ? '<a class="primary web-login" href="/auth/mmis/start?provider=eatk">Войти в ММИС</a>'
     : '<button class="primary" data-action="webRetry">Проверить подключение</button>';
-  const message = provider ? "Войди через ММИС ЕАТК, чтобы открыть личные оценки и расписание." :
-    "Не удалось открыть вход в ММИС. Попробуй ещё раз.";
   showModal(`<div class="entry-intro hosted-entry">${icon("book")}<h2>Вход в Diary</h2>
-    <p class="note">${message}</p></div><div class="entry-actions">${signIn}
+    ${provider ? "" : '<p class="note">Не удалось проверить вход в ММИС.</p>'}</div><div class="entry-actions">${signIn}
     ${androidBrowser ? `<a class="secondary install-link" href="${apkDownload}">Скачать APK для Android</a>` :
       !standalone() ? '<button class="secondary" data-action="installWeb">Добавить на экран домой</button>' : ""}</div>`);
 }
@@ -1579,24 +1573,24 @@ function subjectGradesDialog(name) {
     const partial = source === "journal" && store.mmisJournal?.complete === false;
     const rows = marks.slice(0, 100).map((mark) => {
       const date = mark.date ? fmt(new Date(mark.date + "T12:00:00"), { day: "numeric", month: "short", year: "numeric" }) : "";
-      const details = [mark.kind || "Оценка", mark.semester ? `${mark.semester} семестр` : "", date].filter(Boolean).join(" · ");
+      const details = [mark.kind, mark.semester ? `${mark.semester} семестр` : "", date].filter(Boolean).join(" · ") || "Без даты";
       return `<li><span>${esc(details)}</span><strong class="grade ${mark.value === 2 ? "red" : ""}">${esc(mark.label || mark.value || "—")}</strong></li>`;
     });
     report.innerHTML = `
       ${sources.length > 1 ? `<select class="input" id="study-source" aria-label="Источник оценок">${choices(sources.map((key) => gradeSourceNames[key]))}</select>` : ""}
       ${source ? `<div class="study-summary glass">
-        <div><small>Средний по предмету</small><strong>${stats.average === null ? "—" : subjectAverage.format(stats.average)}</strong></div>
-        <small>${gradeSourceNames[source]}${partial ? " · частичная копия" : ""}<br>Числовых оценок: ${stats.count}</small>
-      </div>` : '<p class="note">По предмету пока нет загруженных оценок.</p>'}
-      ${source === "gradebook" ? '<p class="note">Здесь итоговые отметки. Для прогноза нужны текущие оценки.</p>' : `
+        <div><small>Средний балл</small><strong>${stats.average === null ? "—" : subjectAverage.format(stats.average)}</strong></div>
+        <small>${sources.length === 1 ? gradeSourceNames[source] + "<br>" : ""}Числовых оценок · ${stats.count}${partial ? "<br>Неполные данные" : ""}</small>
+      </div>` : '<p class="note">Оценок по предмету пока нет.</p>'}
+      ${source === "gradebook" ? '<p class="note">Для прогноза нужны текущие оценки.</p>' : source ? `
         <section class="study-forecast" aria-labelledby="study-goal-title">
           <div class="bar"><h3 id="study-goal-title">До среднего балла</h3>
           <select class="input" id="study-goal" aria-label="Целевой средний балл">
             ${studyTargets.map((value) => `<option value="${value}" ${value === target ? "selected" : ""}>${subjectAverage.format(value)}</option>`).join("")}
           </select></div>
-          ${source ? `<div class="study-forecast-results" id="study-results" aria-live="polite"></div>
-          <p class="note">Расчёт по доступным оценкам с равным весом.</p>` : '<p class="note">Прогноз появится после загрузки оценок.</p>'}
-        </section>`}
+          <div class="study-forecast-results" id="study-results" aria-live="polite"></div>
+          <p class="note">У оценок одинаковый вес.</p>
+        </section>` : ""}
       ${rows.length ? `<ul class="study-marks" aria-label="Оценки">${rows.join("")}</ul>` : ""}
       ${marks.length > rows.length ? `<p class="note">Показано ${rows.length} последних из ${marks.length}. В расчёте все оценки.</p>` : ""}`;
     const selectSource = $("#study-source");
@@ -1683,7 +1677,7 @@ function studyChatDialog(initial, initialSource, initialTarget = 4, back) {
     log.scrollTop = log.scrollHeight;
     return bubble;
   };
-  addMessage("Выбери предмет. Я могу показать оценки, средний балл и посчитать, сколько четвёрок или пятёрок нужно до цели.");
+  if (!subjects.length) addMessage("Оценки пока не загружены.");
   if (ai) ai.onchange = () => {
     addMessage(ai.checked ? "В OpenAI отправятся только сообщения из режима ИИ. Оценки из ММИС остаются в Diary." :
       "Вернулись к расчёту по оценкам Diary.");
@@ -2014,7 +2008,15 @@ function cryptoId() {
 }
 function importDialog() {
   showModal(
-    `<h2>Импорт из MMIS</h2><p class="note">Используй свои данные из разрешённой выгрузки. В Excel сохрани таблицу как CSV UTF-8 со столбцами: Группа;Дата;Пара;Предмет;Преподаватель;Кабинет;Оценка. Дата — ГГГГ-ММ-ДД. Для окна укажи «Окно», для свободного дня — пара 0, предмет «Нет пар».</p><div class="formrow"><label for="csvFile">Файл CSV</label><input id="csvFile" class="input" type="file" accept=".csv,.txt,text/csv,text/plain"></div><div class="formrow"><label for="csvText">Или вставь таблицу CSV</label><textarea class="input" id="csvText" rows="5" placeholder="Группа;Дата;Пара;Предмет;Преподаватель;Кабинет;Оценка"></textarea></div><p class="note" id="importMsg" role="status">Данные не отправляются в интернет.</p><div class="actions"><button class="secondary" data-action="close">Отмена</button><button class="primary" id="previewImport">Проверить</button></div>`,
+    `<h2>Импорт расписания</h2>
+    <div class="formrow"><label for="csvFile">Файл CSV</label><input id="csvFile" class="input" type="file" accept=".csv,.txt,text/csv,text/plain"></div>
+    <div class="formrow"><label for="csvText">Или вставь таблицу CSV</label><textarea class="input" id="csvText" rows="5"></textarea></div>
+    <details class="note import-format"><summary>Формат CSV</summary>
+      <p>Сохрани таблицу как CSV UTF-8 со столбцами «Группа», «Дата», «Пара», «Предмет», «Преподаватель», «Кабинет», «Оценка».</p>
+      <p>Даты в формате ГГГГ-ММ-ДД. Для окна укажи предмет «Окно». Для дня без занятий укажи пару 0 и предмет «Нет пар».</p>
+    </details>
+    <p class="note" id="importMsg" role="status">Импорт выполняется на устройстве.</p>
+    <div class="actions"><button class="secondary" data-action="close">Отмена</button><button class="primary" id="previewImport">Проверить</button></div>`,
   );
   $("#csvFile").onchange = async (e) => {
     const f = e.target.files[0];
@@ -2082,7 +2084,9 @@ function prepareGradeImport(text, isJson) {
 function importGradesDialog() {
   const accountKey = storageKey;
   showModal(`<h2>Импорт оценок</h2>
-    <p class="note">Выбери ведомость CSV или JSON. В CSV нужны столбцы «Предмет» и «Оценка». Можно добавить «Дата», «Преподаватель» и «Вид».</p>
+    <details class="note import-format"><summary>Формат CSV</summary>
+      <p>Обязательные столбцы «Предмет» и «Оценка». Дополнительные столбцы «Дата», «Преподаватель» и «Вид».</p>
+    </details>
     <form id="grades-import-form"><div class="formrow"><label for="grades-import-file">Файл оценок</label><input id="grades-import-file" class="input" type="file" accept=".csv,.json,text/csv,application/json" required></div>
     <p class="note" role="status" id="grades-import-status"></p>
     <div class="actions"><button type="button" class="secondary" data-action="close">Отмена</button><button type="submit" class="primary">Проверить</button></div></form>`);
@@ -2141,7 +2145,7 @@ function previewImport(data, options = {}) {
 
 function backupDialog() {
   showModal(
-    `<h2>Резервная копия</h2><p class="note">Копия содержит личные оценки. Храни её только у себя. Для восстановления вставь ранее сохранённый JSON.</p><textarea id="backupText" class="input" rows="8" aria-label="Резервная копия" style="width:100%;min-height:140px"></textarea><div class="actions"><button class="secondary" id="copyBackup">Выделить</button><button class="primary" id="saveBackup">Скачать</button></div><div class="formrow"><label for="restoreFile">Загрузить резервную копию</label><input id="restoreFile" type="file" accept=".json,application/json"></div><button class="secondary" id="restoreBackup" style="width:100%">Восстановить из текста</button><p class="note" id="backupMsg" role="status"></p><button class="secondary" data-action="close" style="width:100%">Закрыть</button>`,
+    `<h2>Резервная копия</h2><p class="note">Копия содержит личные оценки. Храни её у себя.</p><textarea id="backupText" class="input" rows="8" aria-label="Резервная копия" style="width:100%;min-height:140px"></textarea><div class="actions"><button class="secondary" id="copyBackup">Выделить</button><button class="primary" id="saveBackup">Скачать</button></div><div class="formrow"><label for="restoreFile">Загрузить резервную копию</label><input id="restoreFile" type="file" accept=".json,application/json"></div><button class="secondary" id="restoreBackup" style="width:100%">Восстановить из текста</button><p class="note" id="backupMsg" role="status"></p><button class="secondary" data-action="close" style="width:100%">Закрыть</button>`,
   );
   const t = $("#backupText");
   t.value = JSON.stringify({ format: "diary-backup-v1", data: store });
