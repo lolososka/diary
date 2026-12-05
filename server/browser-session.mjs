@@ -35,6 +35,7 @@ export function browserSessionCodec({ scopeSecret, publicOrigin, providers }) {
     const input = {
       p: session.provider.id, s: session.subjectId, a: session.token,
       r: session.refreshToken || "", f: session.fingerprint || "", e: session.expiresAt,
+      ...(session.adminProof ? { op: session.adminProof } : {}),
     };
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -65,6 +66,7 @@ export function browserSessionCodec({ scopeSecret, publicOrigin, providers }) {
         provider, subjectId: input.s, scope: scopeFor(provider, input.s), token: input.a,
         refreshToken: input.r, fingerprint: input.f, expiresAt: input.e, apk: false, remembered: true,
         accessExpiresAt: accessExpiresAt(input.a),
+        adminProof: typeof input.op === "string" && /^[a-f0-9]{64}$/.test(input.op) ? input.op : undefined,
       };
     } catch {
       return null;

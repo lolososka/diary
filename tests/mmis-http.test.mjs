@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createDiaryServer } from "../server/mmis.mjs";
 
 const realFetch = globalThis.fetch;
@@ -35,12 +36,13 @@ before(async () => {
       return json({ state: 1, data: { randomIdentity: "device-1" } });
     if (path === "/api/tokenauth" && options.method === "POST") {
       const body = JSON.parse(options.body);
-      return body.userName === "student" && body.password === "correct" && body.fingerprint === "device-1"
-        ? json({ state: 1, data: { accessToken: "fixture-token", refreshToken: "fixture-refresh" } })
+      return ["student", "other"].includes(body.userName) && body.password === "correct" && body.fingerprint === "device-1"
+        ? json({ state: 1, data: { accessToken: body.userName === "student" ? "fixture-token" : "fixture-other",
+          refreshToken: "fixture-refresh" } })
         : json({ state: -1, msg: "invalid" }, 400);
     }
     if (path === "/api/tokenauth")
-      return json({ state: 1, data: { user: { userID: -42 } } });
+      return json({ state: 1, data: { user: { userID: options.headers.Authorization === "Bearer fixture-other" ? -99 : -42 } } });
     if (path === "/api/Auth/UpdateToken") {
       assert.equal(options.method, "POST");
       assert.match(options.headers.Cookie, /refreshToken=fixture-refresh/);
@@ -58,8 +60,9 @@ before(async () => {
       if (sessionRevoked || (tokenExpired && options.headers.Authorization === "Bearer fixture-token"))
         return json({}, 401);
       assert.equal(options.headers.Authorization, tokenExpired ? "Bearer fixture-renewed" : "Bearer fixture-token");
-      return json({ state: 1, data: { zachBook: [
-        { dis: "Физика", teacherName: "Иванова", markNumber: 5, mark: "5", date: "03.12.2026", controlForm: "Экзамен" },
+      return json({ state: 1, data: { avgPoint: "4,73", zachBook: [
+        { dis: "Физика", teacherName: "Иванова", markNumber: 5, mark: "Отлично", date: "03.12.2026",
+          controlForm: "Экзамен", course: 2, sem: 3 },
         { dis: "История", teacherName: "Петров", markNumber: 7, mark: "Зачтено", controlForm: "Зачёт" },
         { dis: "Физика", markNumber: "4", date: "2026-12-01T10:00:00" },
         { dis: "Физика", markNumber: 3, date: "31.11.2026" },
@@ -89,14 +92,17 @@ before(async () => {
       if (id === "22") return json({ state: -2 });
       return json({ state: 1, data: {
         journalInfo: { dis: "Физика", type: "Практика", teacherName: "Иванова" },
-        journalVal: [{ id: 5, value: "5", numberValue: 5, isMark: true }, { id: 8, value: "Д" }, { id: 9, value: "СО" }],
+        journalVal: [{ id: 5, value: "5", numberValue: 5, isMark: true }, { id: 8, value: "Д" },
+          { id: 9, value: "СО" }, { id: 10, value: "Н", isPass: true }, { id: 11, value: "ОК" }],
         journalDates: [
           { dateID: 2, date: "2026-11-10" }, { dateID: 3, date: "2026-11-11" },
           { dateID: 4, date: "2026-11-11" }, { dateID: 5, date: "2026-11-12" },
-          { dateID: 6, date: "2099-12-01" },
+          { dateID: 6, date: "2099-12-01" }, { dateID: 4, date: "2026-11-11" },
+          { dateID: 7, date: "2026-11-12", virtual: true }, { dateID: 8, date: "2026-11-12" },
+          { dateID: 9, date: "2026-11-12" },
         ],
         journalData: [{ id: 99, 2: 9, 3: 5, 5: 9, name: "Чужая запись" },
-          { id: 42, 2: 5, 3: 8, 6: 5 }],
+          { id: 42, 2: 5, 3: 8, 5: 10, 6: 5, 7: 9, 8: 11, 9: 9 }],
       } });
     }
     throw new Error("Unexpected upstream request: " + address);
@@ -110,17 +116,17 @@ after(async () => {
   if (server) await close(server);
 });
 
-async function signIn() {
-  const start = await realFetch(local + "/auth/mmis/start?provider=eatk");
+async function signIn(origin = local, username = "student") {
+  const start = await realFetch(origin + "/auth/mmis/start?provider=eatk");
   assert.equal(start.status, 200);
   assert.equal(start.headers.get("Referrer-Policy"), "same-origin");
   const cookie = start.headers.getSetCookie()[0].split(";")[0];
   const state = /name="state" value="([a-f0-9]{64})"/.exec(await start.text())?.[1];
   assert.ok(state);
-  const login = await realFetch(local + "/auth/mmis/password", {
+  const login = await realFetch(origin + "/auth/mmis/password", {
     method: "POST", redirect: "manual",
     headers: { Cookie: cookie, Origin: "https://diary.example.test", "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ state, username: "student", password: "correct" }),
+    body: new URLSearchParams({ state, username, password: "correct" }),
   });
   assert.equal(login.status, 303);
   assert.equal(login.headers.get("location"), "/");
@@ -138,9 +144,14 @@ test("student login returns only the account's normalized gradebook and schedule
   assert.equal(grades.status, 200);
   const output = await grades.text();
   assert.doesNotMatch(output, /fixture-token/);
-  const rows = JSON.parse(output).subjects;
+  const gradebook = JSON.parse(output);
+  assert.equal(gradebook.average, 4.73);
+  const rows = gradebook.subjects;
   assert.equal(rows[0].marks[0].value, 5);
   assert.equal(rows[0].marks[0].date, "2026-12-03");
+  assert.equal(rows[0].marks[0].label, "Отлично");
+  assert.equal(rows[0].marks[0].course, 2);
+  assert.equal(rows[0].marks[0].semester, 3);
   assert.equal(rows[1].marks[0].label, "Зачтено");
   assert.deepEqual(rows[0].marks.map(({ value, date }) => [value, date]),
     [[5, "2026-12-03"], [4, "2026-12-01"], [3, null]]);
@@ -166,12 +177,46 @@ test("student login returns only the account's normalized gradebook and schedule
   assert.equal(gradeJournal.loaded, 1);
   assert.equal(gradeJournal.total, 2);
   assert.equal(gradeJournal.complete, false);
-  assert.deepEqual(gradeJournal.marks.map(({ label, value }) => [label, value]), [["5", 5], ["Д", null]]);
+  assert.equal(gradeJournal.attendanceVersion, 2);
+  assert.deepEqual(gradeJournal.marks.map(({ label, value }) => [label, value]),
+    [["5", 5], ["Д", null], ["Н", null], ["ОК", null], ["СО", null]]);
   assert.deepEqual(gradeJournal.attendanceDays, {
     "2026-11-10": { total: 1 },
     "2026-11-11": { total: 2, duty: 1 },
-    "2026-11-12": { total: 1 },
+    "2026-11-12": { total: 3, other: 1, ok: 1, so: 1 },
   });
+});
+
+test("the Diary owner alone can view technical events", async (t) => {
+  const salt = "a".repeat(32);
+  const hash = createHash("sha256").update(salt + "\0student").digest("hex");
+  const configured = { ...settings, DIARY_ADMIN_OWNER: salt + ":" + hash };
+  const instance = createDiaryServer(configured);
+  t.after(() => close(instance));
+  const origin = await listen(instance);
+  const headers = async (username) => ({
+    Cookie: (await signIn(origin, username)).map((item) => item.split(";")[0]).join("; "),
+  });
+  assert.equal((await realFetch(origin + "/api/diary/admin")).status, 401);
+  const other = await headers("other");
+  assert.equal((await (await realFetch(origin + "/api/mmis/session", { headers: other })).json()).admin, undefined);
+  assert.equal((await realFetch(origin + "/api/diary/admin", { headers: other })).status, 403);
+  const owner = await headers("student");
+  assert.equal((await (await realFetch(origin + "/api/mmis/session", { headers: owner })).json()).admin, true);
+  assert.equal((await realFetch(origin + "/api/mmis/grades", { headers: owner })).status, 200);
+  const reply = await realFetch(origin + "/api/diary/admin", { headers: owner });
+  assert.equal(reply.status, 200);
+  assert.equal(reply.headers.get("Cache-Control"), "no-store");
+  const output = await reply.text();
+  assert.doesNotMatch(output, /fixture-token|Чужая запись|Физика|Иванова|student/);
+  const stats = JSON.parse(output);
+  assert.equal(stats.active, 2);
+  assert.equal(stats.requests, 1);
+  assert.equal(stats.events[0].kind, "gradebook");
+  const restarted = createDiaryServer(configured);
+  t.after(() => close(restarted));
+  const afterRestart = await listen(restarted);
+  assert.equal((await realFetch(afterRestart + "/api/diary/admin", { headers: owner })).status, 200);
 });
 
 test("a remembered browser stays signed in after a restart and renews an expired MMIS token", async (t) => {
