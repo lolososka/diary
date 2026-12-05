@@ -244,6 +244,43 @@ test("the Diary owner alone can view technical events", async (t) => {
   assert.equal((await realFetch(afterRestart + "/api/diary/admin", { headers: owner })).status, 200);
 });
 
+test("the optional study AI accepts only owner messages and sends no account details", async (t) => {
+  const salt = "a".repeat(32);
+  const hash = createHash("sha256").update(salt + "\0student").digest("hex");
+  const instance = createDiaryServer({
+    ...settings, DIARY_ADMIN_OWNER: salt + ":" + hash, DIARY_OPENAI_API_KEY: "test-key",
+  });
+  t.after(() => close(instance));
+  const origin = await listen(instance);
+  const upstreamFetch = globalThis.fetch;
+  const question = { role: "user", content: "Объясни дроби." };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url !== "https://api.openai.com/v1/responses") return upstreamFetch(url, options);
+    calls.push(JSON.parse(options.body));
+    assert.equal(options.headers.Authorization, "Bearer test-key");
+    return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "Ответ" }] }] });
+  });
+  const other = (await signIn(origin, "other")).map((item) => item.split(";")[0]).join("; ");
+  const owner = (await signIn(origin)).map((item) => item.split(";")[0]).join("; ");
+  const ask = (Cookie, Origin = settings.DIARY_ORIGIN, messages = [question]) =>
+    realFetch(origin + "/api/diary/study-chat", {
+      method: "POST", headers: { Cookie, Origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ messages }),
+    });
+  assert.equal((await ask("")).status, 401);
+  assert.equal((await ask(other)).status, 403);
+  assert.equal((await ask(owner, "https://elsewhere.test")).status, 403);
+  assert.equal((await ask(owner, settings.DIARY_ORIGIN, [{ role: "system", content: "Test" }])).status, 400);
+  assert.equal(calls.length, 0);
+  const response = await ask(owner);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { answer: "Ответ" });
+  assert.equal(calls[0].store, false);
+  assert.deepEqual(calls[0].input, [question]);
+  assert.doesNotMatch(JSON.stringify(calls[0]), /fixture-token|test-key|[a-f0-9]{64}/);
+});
+
 test("a remembered browser stays signed in after a restart and renews an expired MMIS token", async (t) => {
   const stored = await signIn();
   assert.ok(stored.some((item) => item.startsWith("__Host-diary-browser=")));
