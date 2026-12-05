@@ -534,7 +534,8 @@ class Smoke(unittest.TestCase):
 
         page.route(self.origin + "/docs/", inject_account_page)
         page.route("**/api/mmis/session", lambda route: route.fulfill(json={
-            "connected": True, "scope": scope, "name": "ЕАТК", "grades": True, "schedule": True, "journal": True,
+            "connected": True, "scope": scope, "name": "ЕАТК", "grades": True, "profileAverage": True,
+            "schedule": True, "journal": True,
         }))
         headers = {"X-Diary-Account": scope}
         page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers=headers, json={
@@ -543,6 +544,8 @@ class Smoke(unittest.TestCase):
         }))
         gradebook_value = 4
         official_average = "4,73"
+        profile_average = "4,86"
+        page.route("**/api/mmis/average", lambda route: route.fulfill(headers=headers, json={"average": profile_average}))
         page.route("**/api/mmis/grades", lambda route: route.fulfill(headers=headers, json={
             "average": official_average,
             "subjects": [{"subject": "История", "marks": [
@@ -558,7 +561,8 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_role("button", name="Моя учебная группа")).to_be_visible()
         expect(page.locator(".lesson")).to_contain_text("История")
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("4,73")
+        expect(page.locator(".profile-metric dd").first).to_have_text("4,86")
+        expect(page.get_by_text("Из профиля ММИС")).to_be_visible()
         expect(page.get_by_text("2 курс, 3 семестр", exact=False)).to_be_visible()
         expect(page.locator(".profile-grade .grade")).to_have_text(["4", "Зачёт"])
         expect(page.locator("#flame")).to_have_text("1")
@@ -574,9 +578,14 @@ class Smoke(unittest.TestCase):
         expect(page.locator(".profile-grade .grade")).to_have_text(["4"])
         gradebook_value = 3
         official_average = "4,67"
+        profile_average = "4,87"
         page.get_by_role("button", name="Обновить", exact=True).click()
         expect(page.locator(".profile-grade .grade")).to_have_text(["3"])
+        expect(page.locator(".profile-metric dd").first).to_have_text("4,87")
+        profile_average = None
+        page.get_by_role("button", name="Обновить", exact=True).click()
         expect(page.locator(".profile-metric dd").first).to_have_text("4,67")
+        expect(page.get_by_text("Из зачётки ММИС")).to_be_visible()
         expect(page.get_by_role("button", name="Весь журнал")).to_have_count(0)
 
     def test_hosted_browser_asks_for_login_only_when_signed_out(self):

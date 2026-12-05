@@ -69,6 +69,11 @@ before(async () => {
         { dis: "История", markNumber: 0, mark: "—" },
       ] } });
     }
+    if (path === "/api/EducationalActivity/StudentAvgMark") {
+      assert.equal(new URL(address).searchParams.get("studentID"), "42");
+      assert.equal(options.headers.Authorization, "Bearer fixture-token");
+      return json({ state: 1, data: { avgMark: "4,86" } });
+    }
     if (path === "/api/Rasp") {
       assert.equal(new URL(address).searchParams.get("idStudent"), "42");
       assert.equal(options.headers.Authorization, "Bearer fixture-token");
@@ -139,6 +144,7 @@ test("student login returns only the account's normalized gradebook and schedule
   const session = await realFetch(local + "/api/mmis/session", { headers: { Cookie: sessionCookie } });
   const account = await session.json();
   assert.equal(account.grades, true);
+  assert.equal(account.profileAverage, true);
   assert.equal(account.schedule, true);
   assert.equal(account.journal, true);
   const grades = await realFetch(local + "/api/mmis/grades", { headers: { Cookie: sessionCookie } });
@@ -147,6 +153,13 @@ test("student login returns only the account's normalized gradebook and schedule
   assert.doesNotMatch(output, /fixture-token/);
   const gradebook = JSON.parse(output);
   assert.equal(gradebook.average, 4.73);
+  assert.equal((await realFetch(local + "/api/mmis/average")).status, 401);
+  const profileAverage = await realFetch(local + "/api/mmis/average?studentID=99", {
+    headers: { Cookie: sessionCookie },
+  });
+  assert.equal(profileAverage.status, 200);
+  assert.equal(profileAverage.headers.get("X-Diary-Account"), account.scope);
+  assert.deepEqual(await profileAverage.json(), { average: 4.86 });
   const rows = gradebook.subjects;
   assert.equal(rows[0].marks[0].value, 5);
   assert.equal(rows[0].marks[0].date, "2026-12-03");
