@@ -1215,6 +1215,70 @@ html::-webkit-scrollbar, body::-webkit-scrollbar,
 }
 .profile-grade .grade.blue { font-size: 13px; }
 .profile-grade-list { display: grid; gap: 6px; }
+button.profile-grade { text-align: left; }
+@media (hover: hover) {
+  button.lesson:hover, button.profile-grade:hover { border-color: var(--muted); }
+}
+.study-entry { display: inline-flex; gap: 8px; align-items: center; margin-top: 12px; }
+.study-entry svg { width: 18px; height: 18px; }
+.study-dialog { display: grid; gap: 12px; }
+.study-heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
+.study-heading h2 { overflow-wrap: anywhere; min-width: 0; margin: 0; }
+.study-heading button { flex-shrink: 0; }
+.study-dialog .study-entry { justify-self: start; margin-top: 0; }
+.study-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  margin: 8px 0;
+  border-radius: 14px;
+}
+.study-summary small, .study-forecast-results small { color: var(--muted); }
+.study-summary strong { display: block; font-size: 30px; line-height: 1.15; }
+.study-forecast .bar { gap: 8px; }
+.study-forecast h3 { font-size: 14px; margin: 0; }
+.study-forecast select { width: auto; margin: 0; }
+.study-forecast-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 8px 0; }
+.study-forecast-results > div { padding: 8px 10px; border-radius: 12px; }
+.study-forecast-results strong { display: block; font-size: 15px; }
+.study-marks { list-style: none; margin: 8px 0 0; padding: 0; }
+.study-marks li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 0;
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+}
+.study-marks .grade { flex: 0 0 auto; width: auto; min-width: 34px; min-height: 34px; padding: 4px 8px; }
+.study-ai-option { display: flex; align-items: center; gap: 8px; }
+.study-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 120px;
+  max-height: min(45dvh, 360px);
+  overflow: auto;
+  scrollbar-width: none;
+}
+.study-message {
+  align-self: flex-start;
+  max-width: 92%;
+  margin: 0;
+  background: var(--grade);
+  border-radius: 4px 13px 13px;
+  padding: 9px 11px;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.study-message.own { align-self: flex-end; background: var(--bluebg); border-radius: 13px 4px 13px 13px; }
+.study-prompts { display: flex; flex-wrap: wrap; gap: 5px; }
+.study-chat-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 6px; }
+.study-chat-form .input, .study-chat-form button { margin: 0; min-width: 0; }
 .profile-grades .bar { flex-wrap: wrap; }
 .profile-grade-status:empty { margin: 0; }
 .profile-lesson-marks { margin: 12px 0 8px; font-size: 15px; }

@@ -1,12 +1,12 @@
 import { getSyncUrl, fetchCsv, readCsvResponse } from "./sync.js";
-import { normalizeGradeAverage, normalizeGrades } from "./grades.js";
+import { gradeStats, marksNeeded, normalizeGradeAverage, normalizeGrades } from "./grades.js";
 import { collegeGroups } from "./college-groups.js";
 const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.22";
+const VERSION = "1.1.23";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -356,7 +356,9 @@ function renderSchedule(keepWeek = false) {
     const details = isHome
       ? `${time || room ? `<span class="lesson-meta">${time}${room}</span>` : ""}${teacher}`
       : `${time ? `<span class="teacher">${time}</span>` : ""}${teacher}${room}${browsing && l.group ? `<span class="teacher">${esc(l.group)}</span>` : ""}`;
-    html += `<div class="lesson ${l.free ? "free" : ""}"><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</div>`;
+    const tag = !l.free && !browsing ? "button" : "div";
+    const open = tag === "button" ? ` type="button" data-action="subjectGrades" data-subject="${esc(l.name)}" aria-haspopup="dialog"` : "";
+    html += `<${tag}${open} class="lesson ${l.free ? "free" : ""}"><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
   });
   const source = browsing ? "" : store.syncedDays[key()]
         ? "Источник · MMIS"
@@ -632,6 +634,7 @@ function renderProfile() {
       ${metric("Наряды", stats ? stats.duties : "—", "Дни с отметкой Д")}
     </dl>
     ${stats?.missed ? `<p class="note attendance-breakdown">Часы пропусков · Д ${stats.breakdown.duty} · ОК ${stats.breakdown.ok} · СО ${stats.breakdown.so}${stats.breakdown.other ? ` · другие ${stats.breakdown.other}` : ""}</p>` : ""}
+    <button class="secondary study-entry" type="button" data-action="studyChat" aria-haspopup="dialog">${icon("book")} Помощник Diary</button>
     <section class="profile-grades" aria-labelledby="profile-grades-title">
       <div class="bar"><h2 id="profile-grades-title">${imported ? "Импортированные оценки" : "Зачётная книжка"}</h2>
         ${canRefresh ? '<button class="secondary compact" id="profile-grade-refresh">Обновить</button>' : ""}</div>
@@ -660,9 +663,9 @@ function renderProfile() {
         : mark.semester ? `${mark.semester} семестр` : ""].filter(Boolean).join(", ");
       const details = [period, when, mark.kind, mark.teacher].filter(Boolean).join(" · ");
       const color = mark.value === 2 ? "red" : mark.value === null ? "blue" : "";
-      return `<div class="profile-grade glass"><span><strong>${esc(mark.subject)}</strong>
+      return `<button type="button" class="profile-grade glass" data-action="subjectGrades" data-subject="${esc(mark.subject)}" aria-haspopup="dialog"><span><strong>${esc(mark.subject)}</strong>
         ${details ? `<small class="muted">${esc(details)}</small>` : ""}</span>
-        <span class="grade grade-mm ${color}">${esc(mark.label || mark.value || "—")}</span></div>`;
+        <span class="grade grade-mm ${color}">${esc(mark.label || mark.value || "—")}</span></button>`;
     }).join("");
     if (start) list.insertAdjacentHTML("beforeend", rows);
     else list.innerHTML = rows;
@@ -859,6 +862,7 @@ function activateMmisSession(session) {
   }
   currentMmisSession = session;
   if (accountChanged) {
+    if (modal.querySelector(".study-dialog") && modal.open) modal.close();
     automaticRefreshAt.clear();
     profileSubject = "";
     profileMarkLimit = 12;
@@ -1457,6 +1461,258 @@ function showModal(html) {
   modal.setAttribute("aria-labelledby", "dialog-title");
   if (!modal.open) modal.showModal();
 }
+
+const subjectAverage = new Intl.NumberFormat("ru-RU", {
+  minimumFractionDigits: 2, maximumFractionDigits: 2,
+});
+const studyTargets = [3, 3.5, 4, 4.5, 5];
+
+function subjectGradeSources() {
+  const subjects = new Map();
+  const addMark = (subject, source, mark) => {
+    const key = subjectKey(subject);
+    if (!key) return;
+    if (!subjects.has(key)) subjects.set(key, { name: subject, sources: {} });
+    const sources = subjects.get(key).sources;
+    (sources[source] ??= []).push(mark);
+  };
+  for (const mark of store.mmisJournal?.marks ?? []) {
+    if (!mark.attendance) addMark(mark.subject, "journal", mark);
+  }
+  const gradebook = store.mmisGrades || (!currentMmisSession?.connected && store.importedGrades);
+  for (const { subject, teacher, marks } of gradebook?.subjects ?? []) {
+    for (const mark of marks) {
+      addMark(subject, store.mmisGrades ? "gradebook" : "imported", { ...mark, teacher: mark.teacher || teacher });
+    }
+  }
+  const groupPrefix = group().id + "@";
+  for (const [key, slots] of Object.entries(store.days)) {
+    if (!key.startsWith(groupPrefix)) continue;
+    for (const lesson of slots) {
+      const { grade, name, teacher, free } = lesson;
+      if (!free && /^[2-5]$/.test(grade))
+        addMark(name, "schedule", { value: Number(grade), label: grade, teacher, date: key.slice(groupPrefix.length) });
+    }
+  }
+  return subjects;
+}
+
+const gradeSourceNames = {
+  journal: "Журнал ММИС", schedule: "Оценки из расписания", imported: "Импортированные оценки", gradebook: "Зачётка ММИС",
+};
+
+function studyHeader(title, back) {
+  return `<header class="study-heading"><h2>${esc(title)}</h2>
+    ${back ? '<button class="secondary compact" type="button" id="study-back">Назад</button>' :
+      '<button class="secondary compact" type="button" data-action="close">Закрыть</button>'}</header>`;
+}
+
+function neededText(count) {
+  return count === null ? "Не хватит" : count === 0 ? "Уже достигнут" : String(count);
+}
+
+function subjectGradesDialog(name) {
+  const all = subjectGradeSources();
+  const exact = all.get(subjectKey(name));
+  const parts = exact ? [exact] : [...new Set(name.split(/\s+\/\s+/).map((part) => all.get(subjectKey(part))).filter(Boolean))];
+  const subjects = parts.length ? parts : [{ name, sources: {} }];
+  const choices = (values) => values.map((value, index) => `<option value="${index}">${esc(value)}</option>`).join("");
+  showModal(`<div class="study-dialog">
+    ${studyHeader(name)}
+    ${subjects.length > 1 ? `<select class="input" id="study-subject" aria-label="Предмет">${choices(subjects.map(({ name }) => name))}</select>` : ""}
+    <div id="study-report"></div>
+    <button class="secondary study-entry" type="button" id="study-ask">${icon("book")} Спросить помощника</button>
+  </div>`);
+  const report = $("#study-report");
+  let subject = subjects[0];
+  let source = "";
+  let target = 4;
+  const draw = () => {
+    const sources = Object.keys(gradeSourceNames).filter((key) => subject.sources[key]);
+    if (!sources.includes(source)) source = sources[0] || "";
+    const marks = [...(subject.sources[source] || [])].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    const stats = gradeStats(marks);
+    const partial = source === "journal" && store.mmisJournal?.complete === false;
+    const rows = marks.slice(0, 100).map((mark) => {
+      const date = mark.date ? fmt(new Date(mark.date + "T12:00:00"), { day: "numeric", month: "short", year: "numeric" }) : "";
+      const details = [mark.kind || "Оценка", mark.semester ? `${mark.semester} семестр` : "", date].filter(Boolean).join(" · ");
+      return `<li><span>${esc(details)}</span><strong class="grade ${mark.value === 2 ? "red" : ""}">${esc(mark.label || mark.value || "—")}</strong></li>`;
+    });
+    report.innerHTML = `
+      ${sources.length > 1 ? `<select class="input" id="study-source" aria-label="Источник оценок">${choices(sources.map((key) => gradeSourceNames[key]))}</select>` : ""}
+      ${source ? `<div class="study-summary glass">
+        <div><small>Средний по предмету</small><strong>${stats.average === null ? "—" : subjectAverage.format(stats.average)}</strong></div>
+        <small>${gradeSourceNames[source]}${partial ? " · частичная копия" : ""}<br>Числовых оценок: ${stats.count}</small>
+      </div>` : '<p class="note">По предмету пока нет загруженных оценок.</p>'}
+      ${source === "gradebook" ? '<p class="note">Здесь итоговые отметки. Для прогноза нужны текущие оценки.</p>' : `
+        <section class="study-forecast" aria-labelledby="study-goal-title">
+          <div class="bar"><h3 id="study-goal-title">До среднего балла</h3>
+          <select class="input" id="study-goal" aria-label="Целевой средний балл">
+            ${studyTargets.map((value) => `<option value="${value}" ${value === target ? "selected" : ""}>${subjectAverage.format(value)}</option>`).join("")}
+          </select></div>
+          ${source ? `<div class="study-forecast-results" id="study-results" aria-live="polite"></div>
+          <p class="note">Расчёт по доступным оценкам с равным весом.</p>` : '<p class="note">Прогноз появится после загрузки оценок.</p>'}
+        </section>`}
+      ${rows.length ? `<ul class="study-marks" aria-label="Оценки">${rows.join("")}</ul>` : ""}
+      ${marks.length > rows.length ? `<p class="note">Показано ${rows.length} последних из ${marks.length}. В расчёте все оценки.</p>` : ""}`;
+    const selectSource = $("#study-source");
+    if (selectSource) {
+      selectSource.value = String(sources.indexOf(source));
+      selectSource.onchange = () => {
+        source = sources[Number(selectSource.value)];
+        draw();
+        $("#study-source")?.focus();
+      };
+    }
+    const goal = $("#study-goal");
+    const result = $("#study-results");
+    if (goal && result) {
+      const forecast = () => {
+        target = Number(goal.value);
+        result.innerHTML = [4, 5].map((value) => `<div class="glass">
+          <small>Нужно ${value === 4 ? "четвёрок" : "пятёрок"}</small>
+          <strong>${neededText(marksNeeded(stats, value, target))}</strong>
+        </div>`).join("");
+      };
+      goal.onchange = forecast;
+      forecast();
+    }
+  };
+  const picker = $("#study-subject");
+  if (picker) picker.onchange = () => {
+    subject = subjects[Number(picker.value)];
+    source = "";
+    draw();
+  };
+  $("#study-ask").onclick = () => studyChatDialog(subject, source, target, () => subjectGradesDialog(name));
+  draw();
+}
+
+function studyChatDialog(initial, initialSource, initialTarget = 4, back) {
+  const subjects = [...subjectGradeSources().values()].sort((a, b) => a.name.localeCompare(b.name, "ru"));
+  if (initial && !subjects.some(({ name }) => name === initial.name)) subjects.unshift(initial);
+  const canUseAi = hostedMmis && currentMmisSession?.studyAi === true;
+  showModal(`<div class="study-dialog">
+    ${studyHeader("Помощник Diary", back)}
+    ${subjects.length ? `<select class="input" id="study-chat-subject" aria-label="Предмет для помощника">
+      ${subjects.map(({ name }, i) => `<option value="${i}">${esc(name)}</option>`).join("")}</select>` : ""}
+    ${canUseAi ? '<label class="study-ai-option"><input id="study-ai" type="checkbox"> Вопрос к ИИ</label>' : ""}
+    <div class="study-chat-log" role="log" aria-label="Переписка" tabindex="0"></div>
+    <div class="study-prompts">
+      <button class="secondary compact" type="button">Какой средний?</button>
+      <button class="secondary compact" type="button">Сколько пятёрок до 4,00?</button>
+    </div>
+    <form class="study-chat-form">
+      <input class="input" name="question" aria-label="Сообщение" placeholder="Напиши вопрос" required maxlength="900" autocomplete="off">
+      <button class="primary" type="submit">Отправить</button>
+    </form>
+  </div>`);
+  const log = modal.querySelector(".study-chat-log");
+  const form = modal.querySelector(".study-chat-form");
+  const input = form.elements.question;
+  const submit = form.querySelector("button");
+  const picker = $("#study-chat-subject");
+  const ai = $("#study-ai");
+  if (initial && picker) picker.value = String(subjects.findIndex(({ name }) => name === initial.name));
+  let target = initialTarget;
+  let history = [];
+  let controller;
+  const addMessage = (text, own = false) => {
+    const bubble = document.createElement("p");
+    bubble.className = own ? "study-message own" : "study-message";
+    bubble.textContent = text;
+    log.append(bubble);
+    if (log.children.length > 40) log.firstElementChild.remove();
+    log.scrollTop = log.scrollHeight;
+    return bubble;
+  };
+  addMessage("Выбери предмет. Я могу показать оценки, средний балл и посчитать, сколько четвёрок или пятёрок нужно до цели.");
+  if (ai) ai.onchange = () => {
+    addMessage(ai.checked ? "В OpenAI отправятся только сообщения из режима ИИ. Оценки из ММИС остаются в Diary." :
+      "Вернулись к расчёту по оценкам Diary.");
+  };
+  if (back) $("#study-back").onclick = () => {
+    controller?.abort();
+    back();
+  };
+  modal.addEventListener("close", () => controller?.abort(), { once: true });
+
+  const answer = (question) => {
+    const subject = subjects[Number(picker?.value)];
+    if (!subject) return "Пока нет загруженных оценок. Когда они появятся, выбери предмет или открой пару в расписании.";
+    const preferred = subject.name === initial?.name ? initialSource : undefined;
+    const source = preferred && preferred !== "gradebook" ? preferred :
+      ["journal", "schedule", "imported", "gradebook"].find((key) => subject.sources[key]);
+    const marks = [...(subject.sources[source] || [])].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    if (!marks.length) return `По предмету «${subject.name}» пока нет оценок.`;
+    const stats = gradeStats(marks);
+    const average = stats.average === null ? "Цифровых оценок ещё нет." : `Средний балл ${subjectAverage.format(stats.average)}. Числовых оценок: ${stats.count}.`;
+    const label = `${subject.name} · ${gradeSourceNames[source]}.\n`;
+    const goal = question.match(/(?:до|цель|балл)\s*[:=]?\s*([2-5](?:[.,]\d{1,2})?)(?![\d.,])/iu);
+    const kind = goal ? question.replace(goal[0], "") : question;
+    const asksFours = /(?:четв[её]рок|четв[её]рки|четв[её]рку|(?:^|\s)4(?:\s|$))/iu.test(kind);
+    const asksFives = /(?:пят[её]рок|пят[её]рки|пят[её]рку|(?:^|\s)5(?:\s|$))/iu.test(kind);
+    if (/какие|список|последн/iu.test(question))
+      return label + `Оценки: ${marks.slice(0, 20).map((mark) => mark.label || mark.value).join(", ")}. ${average}`;
+    if (goal || asksFours || asksFives || /сколько|нужно|поднять|хватит/iu.test(question)) {
+      if (source === "gradebook") return label + "В зачётке итоговые отметки. Поднять средний по урокам можно будет посчитать по текущим оценкам.";
+      if (goal) target = Number(goal[1].replace(",", "."));
+      if (target > 5) return "Выбери цель от 2 до 5.";
+      const values = asksFours === asksFives ? [4, 5] : asksFours ? [4] : [5];
+      const estimates = values.map((value) => {
+        const count = marksNeeded(stats, value, target);
+        return `${value === 4 ? "Четвёрки" : "Пятёрки"} · ${count === null ? "одних таких оценок не хватит" : count === 0 ? "цель уже достигнута" : count}`;
+      });
+      return label + `${average}\nДо ${subjectAverage.format(target)}\n${estimates.join("\n")}`;
+    }
+    if (/средн|балл/iu.test(question)) return label + average;
+    return "Например, спроси «Какой средний?» или «Сколько четвёрок до 3,50?»";
+  };
+
+  for (const prompt of modal.querySelectorAll(".study-prompts button")) prompt.onclick = () => {
+    if (ai?.checked) {
+      ai.checked = false;
+      ai.onchange();
+    }
+    input.value = prompt.textContent;
+    form.requestSubmit();
+  };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const question = input.value.trim();
+    if (!question || submit.disabled) return;
+    input.value = "";
+    addMessage(question, true);
+    if (!ai?.checked) {
+      addMessage(answer(question));
+      input.focus();
+      return;
+    }
+    submit.disabled = true;
+    const pending = addMessage("Думаю…");
+    controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(27_000)]);
+    try {
+      const messages = [...history, { role: "user", content: question }];
+      const response = await fetch("/api/diary/study-chat", {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal,
+        body: JSON.stringify({ messages }),
+      });
+      const data = await response.json();
+      if (!response.ok || typeof data.answer !== "string") throw new Error(data.error || "ИИ сейчас недоступен.");
+      pending.textContent = data.answer;
+      history = [...messages, { role: "assistant", content: data.answer.slice(0, 900) }].slice(-4);
+    } catch (error) {
+      if (!controller.signal.aborted) pending.textContent = error.name === "TimeoutError" ?
+        "ИИ не успел ответить. Попробуй ещё раз." : error instanceof TypeError ?
+          "Не удалось связаться с ИИ." : error.message;
+    } finally {
+      submit.disabled = false;
+      log.scrollTop = log.scrollHeight;
+    }
+  };
+}
+
 function addGroup() {
   showModal(
     `<h2>Новая группа</h2><form id="groupForm"><div class="formrow"><label for="gname">Название группы</label><input class="input" id="gname" maxlength="40" required placeholder="Например, 101"></div><div class="actions"><button class="secondary" type="button" data-action="close">Отмена</button><button class="primary" type="submit">Добавить</button></div></form>`,
@@ -2199,6 +2455,12 @@ document.addEventListener("click", (e) => {
     return;
   }
   switch (d.action) {
+    case "subjectGrades":
+      subjectGradesDialog(d.subject);
+      break;
+    case "studyChat":
+      studyChatDialog();
+      break;
     case "search":
       navigate("search");
       break;
