@@ -398,7 +398,7 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Восстановить из текста").click()
         page.locator("#confirmRestore").click()
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("4")
+        expect(page.locator(".profile-metric dd").first).to_have_text("5")
         expect(page.locator(".profile-metric dd").nth(1)).to_contain_text("25%")
         expect(page.get_by_role("region", name="Зачётная книжка").locator(".grade")).to_have_text("4")
         page.locator("button.profile-grade").click()
@@ -612,7 +612,7 @@ class Smoke(unittest.TestCase):
         page.route(self.origin + "/docs/", inject_account_page)
         page.route("**/api/mmis/session", lambda route: route.fulfill(json={
             "connected": True, "scope": scope, "name": "ЕАТК", "grades": True, "profileAverage": True,
-            "schedule": True, "journal": True,
+            "schedule": True, "journal": True, "journalHistory": True,
         }))
         headers = {"X-Diary-Account": scope}
         page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers=headers, json={
@@ -620,12 +620,17 @@ class Smoke(unittest.TestCase):
             "lessons": [
                 {"date": "2026-12-03", "number": 1, "name": "История", "room": "237"},
                 {"date": "2026-12-03", "number": 1, "name": "Экономика", "room": "238"},
+                {"date": "2026-12-04", "number": 1, "name": "История"},
+                {"date": "2026-12-05", "number": 1, "name": "История", "topic": "Дифф. зачёт"},
+                {"date": "2027-02-01", "number": 1, "name": "История"},
+            ],
+            "calendarEvents": [
+                {"date": "2026-12-06", "name": "История (Экзамен)", "start": "10:00", "room": "237"},
+                {"date": "2026-12-07", "name": "День открытых дверей"},
             ],
         }))
         gradebook_value = 4
         official_average = "4,73"
-        profile_average = "4,86"
-        page.route("**/api/mmis/average", lambda route: route.fulfill(headers=headers, json={"average": profile_average}))
         page.route("**/api/mmis/grades", lambda route: route.fulfill(headers=headers, json={
             "average": official_average,
             "subjects": [{"subject": "История", "marks": [
@@ -638,6 +643,7 @@ class Smoke(unittest.TestCase):
                 {"subject": "История", "label": "5", "value": 5, "teacher": "", "kind": "", "date": "2026-12-03"},
                 {"subject": "История", "label": "2", "value": 2, "teacher": "", "kind": "", "date": "2026-12-02"},
                 {"subject": "История", "label": "2", "value": 2, "teacher": "", "kind": "", "date": "2026-12-01"},
+                {"subject": "История", "label": "5", "value": 5, "teacher": "", "kind": "Экзамен", "date": "2026-12-02"},
                 {"subject": "История", "label": "СО", "attendance": True, "teacher": "", "kind": "", "date": "2026-12-02"},
             ], "attendanceDays": attendance,
         }
@@ -647,6 +653,14 @@ class Smoke(unittest.TestCase):
             route.fulfill(headers=headers, json=journal)
 
         page.route("**/api/mmis/journal", lambda route: send_journal(route) if pending_journal else pending_journal.append(route))
+        page.route("**/api/mmis/journal/*", lambda route: route.fulfill(headers=headers, json={
+            "complete": True,
+            "marks": [
+                {"subject": "Математика", "label": "5", "value": 5, "teacher": "", "kind": "", "date": "2025-11-17"},
+                {"subject": "Математика", "label": "4", "value": 4, "teacher": "", "kind": "", "date": "2025-11-18"},
+                {"subject": "Математика", "label": "5", "value": 5, "teacher": "", "kind": "Зачёт", "date": "2025-11-19"},
+            ] if route.request.url.endswith("/2025") else [],
+        }))
         page.goto(self.origin + "/docs/")
         expect(page.get_by_role("button", name="Моя учебная группа")).to_be_visible()
         expect(page.locator(".lesson")).to_contain_text("История")
@@ -658,8 +672,8 @@ class Smoke(unittest.TestCase):
         expect(details.locator(".study-marks .grade")).to_have_text(["5", "2", "2"])
         details.get_by_role("button", name="Закрыть").click()
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("4,86")
-        expect(page.get_by_text("Из профиля ММИС")).to_be_visible()
+        expect(page.locator(".profile-metric dd").first).to_have_text("3,6")
+        expect(page.get_by_text("Оценок за занятия · 5")).to_be_visible()
         expect(page.get_by_text("2 курс, 3 семестр", exact=False)).to_be_visible()
         expect(page.locator(".profile-grade .grade")).to_have_text(["4", "Зачёт"])
         expect(page.locator("#flame")).to_have_text("1")
@@ -670,11 +684,19 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Расписание", exact=True).click()
         expect(page.get_by_text("Источник · Расписание ММИС")).to_have_count(0)
         expect(page.locator(".lesson .grade")).to_have_text("5")
+        expect(page.locator('[data-date="2026-12-05"].control-day')).to_have_count(1)
+        expect(page.locator('[data-date="2026-12-06"][aria-label*="экзамен"]')).to_have_count(1)
+        page.locator('[data-date="2026-12-06"]').click()
+        expect(page.locator(".control-event")).to_contain_text("Экзамен")
+        expect(page.get_by_text("Нет пар", exact=True)).to_have_count(0)
+        page.locator('[data-date="2026-12-03"]').click()
         page.set_viewport_size({"width": 320, "height": 640})
         page.locator("button.lesson").click()
         details = page.get_by_role("dialog")
         self.assertTrue(details.evaluate("(el) => el.scrollWidth <= el.clientWidth"))
         expect(details.locator(".study-summary strong")).to_have_text("3,00")
+        expect(details.locator(".study-term strong").first).to_have_text("2")
+        expect(details.locator(".study-term")).to_contain_text("Зачёт")
         expect(details.locator(".study-marks .grade")).to_have_text(["5", "2", "2"])
         expect(details.locator(".study-forecast-results strong")).to_have_text(["Не хватит", "3"])
         details.get_by_label("Целевой средний балл").select_option("3.5")
@@ -703,14 +725,9 @@ class Smoke(unittest.TestCase):
         expect(page.locator(".profile-grade .grade")).to_have_text(["4"])
         gradebook_value = 3
         official_average = "4,67"
-        profile_average = "4,87"
         page.get_by_role("button", name="Обновить", exact=True).click()
         expect(page.locator(".profile-grade .grade")).to_have_text(["3"])
-        expect(page.locator(".profile-metric dd").first).to_have_text("4,87")
-        profile_average = None
-        page.get_by_role("button", name="Обновить", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("4,67")
-        expect(page.get_by_text("Из зачётки ММИС")).to_be_visible()
+        expect(page.locator(".profile-metric dd").first).to_have_text("3,6")
         expect(page.get_by_role("button", name="Весь журнал")).to_have_count(0)
         attendance["2026-12-03"]["so"] = 1
         page.clock.fast_forward(16 * 60_000)
@@ -847,7 +864,7 @@ class Smoke(unittest.TestCase):
         expect(flame).to_have_attribute("data-tier", "paused")
         expect(flame).to_have_text("8")
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("—")
+        expect(page.locator(".profile-metric dd").first).to_have_text("4,5")
         expect(page.locator(".profile-metric dd").nth(1)).to_contain_text("10%")
         expect(page.locator(".profile-metric dd").nth(2)).to_contain_text("1")
         expect(page.get_by_role("heading", name="Оценки за занятия")).to_be_visible()

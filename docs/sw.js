@@ -5,6 +5,7 @@ const shell = [
   "./app.js",
   "./sync.js",
   "./grades.js",
+  "./schedule.js",
   "./college-groups.js",
   "./style.css",
   "./manifest.webmanifest",

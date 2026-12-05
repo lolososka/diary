@@ -51,9 +51,13 @@ function ownJournal(data, studentId, today) {
   return { marks, attendance };
 }
 
-export async function fetchStudentJournal(studentId, getJson, isActive) {
+export function journalYear() {
+  const date = moscowDate.format(new Date());
+  return +date.slice(0, 4) - (date.slice(5, 7) < "09" ? 1 : 0);
+}
+
+export async function fetchStudentJournal(studentId, getJson, isActive, year = journalYear()) {
   const today = moscowDate.format(new Date());
-  const year = +today.slice(0, 4) - (today.slice(5, 7) < "09" ? 1 : 0);
   const deadline = Date.now() + 42_000;
   const ids = new Set();
   let listComplete = true;

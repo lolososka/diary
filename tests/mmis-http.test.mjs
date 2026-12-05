@@ -2,6 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createDiaryServer } from "../server/mmis.mjs";
+import { journalYear } from "../server/mmis-journal.mjs";
 
 const realFetch = globalThis.fetch;
 let server;
@@ -79,8 +80,8 @@ before(async () => {
       assert.equal(options.headers.Authorization, "Bearer fixture-token");
       return json({ state: 1, data: { rasp: [
         { дата: "2026-12-03T00:00:00", номерЗанятия: 3, дисциплина: "Физика",
-          группа: "Тест-101", преподаватель: "Иванова", аудитория: "312", начало: "12:20:00", конец: "13:45:00" },
-        { дата: "2026-12-03T00:00:00", номерЗанятия: 4, дисциплина: "График", элементГрафика: true },
+          группа: "Тест-101", преподаватель: "Иванова", аудитория: "312", начало: "12:20:00", конец: "13:45:00", код_Семестра: 1 },
+        { датаНачала: "2026-12-04T10:00:00", дисциплина: "Физика (экзамен)", элементГрафика: true },
       ] } });
     }
     if (path === "/api/Journals/JournalList") {
@@ -88,6 +89,8 @@ before(async () => {
       assert.equal(searchParams.get("groupID"), "null");
       assert.equal(searchParams.get("prepID"), "null");
       assert.equal(options.headers.Authorization, "Bearer fixture-token");
+      if (searchParams.get("year") === `${journalYear() - 1}-${journalYear()}`)
+        return json({ state: 1, data: { returnList: [] } });
       return json({ state: 1, data: { returnList: [{ id: 21 }, { id: 22 }] } });
     }
     if (path === "/api/Journals/Journal") {
@@ -146,6 +149,7 @@ test("student login returns only the account's normalized gradebook and schedule
   assert.equal(account.grades, true);
   assert.equal(account.profileAverage, true);
   assert.equal(account.schedule, true);
+  assert.equal(account.journalHistory, true);
   assert.equal(account.journal, true);
   const grades = await realFetch(local + "/api/mmis/grades", { headers: { Cookie: sessionCookie } });
   assert.equal(grades.status, 200);
@@ -180,9 +184,16 @@ test("student login returns only the account's normalized gradebook and schedule
   assert.equal(schedule.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(await schedule.json(), { group: "Тест-101", lessons: [
     { date: "2026-12-03", number: 3, name: "Физика", teacher: "Иванова", room: "312",
-      start: "12:20", end: "13:45", replacement: false },
-  ] });
+      start: "12:20", end: "13:45", replacement: false, semester: 1 },
+  ], calendarEvents: [{ date: "2026-12-04", name: "Физика (экзамен)", room: "", start: "10:00", end: "" }] });
   assert.equal((await realFetch(local + "/api/mmis/journal")).status, 401);
+  const archiveUrl = local + "/api/mmis/journal/" + (journalYear() - 1);
+  assert.equal((await realFetch(archiveUrl)).status, 401);
+  const archive = await realFetch(archiveUrl, { headers: { Cookie: sessionCookie } });
+  assert.equal(archive.status, 200);
+  assert.equal(archive.headers.get("X-Diary-Account"), account.scope);
+  assert.deepEqual((await archive.json()).marks, []);
+  assert.equal((await realFetch(local + "/api/mmis/journal/1900", { headers: { Cookie: sessionCookie } })).status, 400);
   const journal = await realFetch(local + "/api/mmis/journal", { headers: { Cookie: sessionCookie } });
   assert.equal(journal.status, 200);
   assert.equal(journal.headers.get("X-Diary-Account"), account.scope);
