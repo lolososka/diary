@@ -968,8 +968,8 @@ export function createDiaryServer(settings) {
             );
           if (pathname === "/admin") body = body
             .replace("<head>", '<head><meta name="diary-entry" content="admin">')
-            .replace('src="./app.js"', 'src="/app.js?v=1.1.23"')
-            .replace('href="./style.css"', 'href="/style.css?v=1.1.23"');
+            .replace('src="./app.js"', 'src="/app.js?v=1.1.24"')
+            .replace('href="./style.css"', 'href="/style.css?v=1.1.24"');
         } else {
           res.setHeader("Cache-Control", "no-cache");
         }
