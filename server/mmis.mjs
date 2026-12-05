@@ -18,7 +18,7 @@ const MAX_ACTIVE = 2000;
 const MAX_EXPORT = 2_000_000;
 const MAX_LOGS = 200;
 const monitored = new Map([
-  ["/api/mmis/grades", "gradebook"], ["/api/mmis/schedule", "schedule"],
+  ["/api/mmis/grades", "gradebook"], ["/api/mmis/schedule", "schedule"], ["/api/mmis/average", "average"],
   ["/api/mmis/journal", "attendance"],
 ]);
 const normalizedLogin = (value) => typeof value === "string" ? value.trim().toLowerCase() : "";
@@ -752,6 +752,7 @@ export function createDiaryServer(settings) {
             name: session.provider.name,
             csv: Boolean(session.provider.csv),
             grades: session.provider.mode === "password" || Boolean(session.provider.grades),
+            profileAverage: session.provider.mode === "password",
             schedule: session.provider.mode === "password",
             journal: session.provider.mode === "password",
             ...(isAdmin(session) ? { admin: true } : {}),
@@ -764,6 +765,23 @@ export function createDiaryServer(settings) {
           configured: providers.length > 0,
           providers,
         });
+      }
+
+      if (pathname === "/api/mmis/average" && method === "GET") {
+        const session = getSession(req, id, Boolean(apkId));
+        if (!session) return reply(res, 401, "Войди через ММИС.");
+        if (session.provider.mode !== "password") return reply(res, 404, "Источник не подключён.");
+        const url = new URL("/api/EducationalActivity/StudentAvgMark", session.provider.origin);
+        url.searchParams.set("studentID", String(-session.subjectId));
+        const response = await fetchForSession(session, url, "application/json");
+        if (!response.ok) return reply(res, 502, "ММИС не вернул средний балл.");
+        const result = JSON.parse((await boundedBody(response, 65_536)).toString("utf8"));
+        if (sessions.get(id) !== session) return reply(res, 401, "Сеанс завершён.");
+        if (!result?.data || !Object.hasOwn(result.data, "avgMark"))
+          return reply(res, 502, "ММИС не вернул средний балл.");
+        writeNewSessionCookies(req, res, id, session);
+        res.setHeader("X-Diary-Account", session.scope);
+        return json(res, 200, { average: normalizeGradeAverage(result.data.avgMark) });
       }
 
       if (pathname === "/auth/mmis/logout" && method === "POST") {
@@ -890,8 +908,8 @@ export function createDiaryServer(settings) {
             );
           if (pathname === "/admin") body = body
             .replace("<head>", '<head><meta name="diary-entry" content="admin">')
-            .replace('src="./app.js"', 'src="/app.js?v=1.1.21"')
-            .replace('href="./style.css"', 'href="/style.css?v=1.1.21"');
+            .replace('src="./app.js"', 'src="/app.js?v=1.1.22"')
+            .replace('href="./style.css"', 'href="/style.css?v=1.1.22"');
         } else {
           res.setHeader("Cache-Control", "no-cache");
         }
