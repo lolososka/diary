@@ -116,8 +116,9 @@ after(async () => {
   if (server) await close(server);
 });
 
-async function signIn(origin = local, username = "student") {
-  const start = await realFetch(origin + "/auth/mmis/start?provider=eatk");
+async function signIn(origin = local, username = "student", forAdmin = false, previous = "") {
+  const startPath = "/auth/mmis/start?provider=eatk" + (forAdmin ? "&reauth=1&next=admin" : "");
+  const start = await realFetch(origin + startPath, { headers: { Cookie: previous } });
   assert.equal(start.status, 200);
   assert.equal(start.headers.get("Referrer-Policy"), "same-origin");
   const cookie = start.headers.getSetCookie()[0].split(";")[0];
@@ -125,11 +126,11 @@ async function signIn(origin = local, username = "student") {
   assert.ok(state);
   const login = await realFetch(origin + "/auth/mmis/password", {
     method: "POST", redirect: "manual",
-    headers: { Cookie: cookie, Origin: "https://diary.example.test", "Content-Type": "application/x-www-form-urlencoded" },
+    headers: { Cookie: [cookie, previous].filter(Boolean).join("; "), Origin: "https://diary.example.test", "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ state, username, password: "correct" }),
   });
   assert.equal(login.status, 303);
-  assert.equal(login.headers.get("location"), "/");
+  assert.equal(login.headers.get("location"), forAdmin ? "/admin" : "/");
   return login.headers.getSetCookie().filter((item) => !item.includes("Max-Age=0;"));
 }
 
@@ -201,7 +202,18 @@ test("the Diary owner alone can view technical events", async (t) => {
   const other = await headers("other");
   assert.equal((await (await realFetch(origin + "/api/mmis/session", { headers: other })).json()).admin, undefined);
   assert.equal((await realFetch(origin + "/api/diary/admin", { headers: other })).status, 403);
-  const owner = await headers("student");
+  const signedOut = await realFetch(origin + "/admin");
+  assert.equal(signedOut.status, 200);
+  assert.match(await signedOut.text(), /reauth=1&amp;next=admin/);
+  const oldSession = (await signIn()).map((item) => item.split(";")[0]).join("; ");
+  const beforeReauth = await realFetch(origin + "/admin", { headers: { Cookie: oldSession } });
+  assert.equal(beforeReauth.status, 403);
+  assert.match(await beforeReauth.text(), /reauth=1&amp;next=admin/);
+  const owner = { Cookie: (await signIn(origin, "student", true, oldSession))
+    .map((item) => item.split(";")[0]).join("; ") };
+  const ownerPage = await realFetch(origin + "/admin", { headers: owner });
+  assert.equal(ownerPage.status, 200);
+  assert.match(await ownerPage.text(), /name="diary-entry" content="admin"/);
   assert.equal((await (await realFetch(origin + "/api/mmis/session", { headers: owner })).json()).admin, true);
   assert.equal((await realFetch(origin + "/api/mmis/grades", { headers: owner })).status, 200);
   const reply = await realFetch(origin + "/api/diary/admin", { headers: owner });

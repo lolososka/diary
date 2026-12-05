@@ -438,6 +438,14 @@ class Smoke(unittest.TestCase):
         expect(dialog.get_by_text("Активные аккаунты")).to_be_visible()
         expect(dialog.get_by_text("502")).to_be_visible()
         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        def inject_admin_page(route):
+            original = route.fetch(url=self.origin + "/docs/")
+            body = original.text().replace("<head>", '<head><meta name="diary-mmis-account" content="hosted">'
+                                                        '<meta name="diary-entry" content="admin">')
+            route.fulfill(response=original, body=body)
+        page.route(self.origin + "/docs/admin", inject_admin_page)
+        page.goto(self.origin + "/docs/admin")
+        expect(dialog.get_by_text("Активные аккаунты")).to_be_visible()
 
     def test_account_ui_keeps_imports_with_the_signed_in_student(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")

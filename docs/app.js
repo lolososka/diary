@@ -6,7 +6,7 @@ const MMIS_ANDROID =
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.20";
+const VERSION = "1.1.21";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -844,6 +844,7 @@ function activateMmisSession(session) {
     ? "diary.mmis.v1." + session.scope
     : localKey;
   const gradesChanged = session.grades !== currentMmisSession?.grades;
+  const adminChanged = session.admin !== currentMmisSession?.admin;
   const accountChanged = nextKey !== storageKey;
   if (accountChanged || (gradesChanged && !session.grades)) {
     pendingMmisGrades?.controller.abort();
@@ -866,7 +867,7 @@ function activateMmisSession(session) {
     storageKey = nextKey;
     store = readStore();
   }
-  if (gradesChanged || accountChanged) render();
+  if (gradesChanged || accountChanged || (adminChanged && tab === "settings")) render();
   if (gradesChanged || accountChanged) refreshMmisData(session);
   return session;
 }
@@ -892,6 +893,10 @@ function startHostedDiary() {
         localStorage.setItem(browserAccountKey, "yes");
       } catch {}
       if (modal.open && modal.querySelector(".hosted-entry")) modal.close();
+      if (session.admin && document.querySelector('meta[name="diary-entry"][content="admin"]')) {
+        navigate("settings");
+        showAdminPanel();
+      }
       return;
     }
     try { localStorage.removeItem(browserAccountKey); } catch {}
