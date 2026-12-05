@@ -559,35 +559,6 @@ dialog::backdrop {
   border-radius: 50%;
   background: currentColor;
 }
-.weeklegend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin: -12px 0 18px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.weeklegend span {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.weeklegend i {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #a4d9b6;
-}
-.weeklegend span + span i {
-  background: #9dbbe6;
-}
-.light .weeklegend i {
-  background: #467c58;
-}
-.light .weeklegend span + span i {
-  background: #507cb5;
-}
-
 .skip {
   position: fixed;
   top: 8px;
@@ -684,10 +655,6 @@ h2 {
 .week {
   margin: 10px 0;
   gap: clamp(4px, 1vw, 9px);
-}
-.weeklegend {
-  margin: 0;
-  font-size: 12px;
 }
 .weeknav button {
   width: auto;
@@ -957,7 +924,6 @@ textarea {
 .light .week .day.short { color: #365b89; background: #88aade37; }
 .light .week .day.off { color: #366648; background: #83b89439; }
 .light .week .day.four { color: #766020; background: #eed67b45; }
-.week-panel .weeklegend span:last-child i { background: #d3b961; }
 
 .light [data-view="schedule"] .week-panel .week {
   --lens-tint: #ffffffa9;
@@ -1264,6 +1230,7 @@ button.profile-grade { text-align: left; }
   overflow: auto;
   scrollbar-width: none;
 }
+.study-chat-log:empty { display: none; }
 .study-message {
   align-self: flex-start;
   max-width: 92%;
@@ -1279,9 +1246,9 @@ button.profile-grade { text-align: left; }
 .study-prompts { display: flex; flex-wrap: wrap; gap: 5px; }
 .study-chat-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 6px; }
 .study-chat-form .input, .study-chat-form button { margin: 0; min-width: 0; }
+.import-format summary { cursor: pointer; }
 .profile-grades .bar { flex-wrap: wrap; }
 .profile-grade-status:empty { margin: 0; }
-.profile-lesson-marks { margin: 12px 0 8px; font-size: 15px; }
 .gradebook-filter { margin-bottom: 8px; }
 .gradebook-more { display: block; margin: 12px auto 0; }
 .gradebook-more[hidden] { display: none; }
