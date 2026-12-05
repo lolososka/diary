@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
-import { normalizeGrades } from "../docs/grades.js";
+import { normalizeGradeAverage, normalizeGrades } from "../docs/grades.js";
 import { reportMmisReachability } from "./mmis-probe.mjs";
 
 const STATE_COOKIE = "__Host-diary-oauth";
@@ -240,10 +240,13 @@ function mmisGradebook(result) {
     if (!subjects.has(key)) subjects.set(key, { subject: key, teacher, marks: [] });
     subjects.get(key).marks.push({
       value: numeric ? number : null,
-      label: numeric ? "" : label,
+      label,
       date,
       kind,
       teacher,
+      course: row.course,
+      semester: row.sem,
+      session: row.session,
     });
   }
   return normalizeGrades([...subjects.values()]);
@@ -611,7 +614,7 @@ export function createDiaryServer(settings) {
           if (session.provider.mode === "password") {
             const subjects = mmisGradebook(result);
             res.setHeader("X-Diary-Account", session.scope);
-            return json(res, 200, { subjects });
+            return json(res, 200, { subjects, average: normalizeGradeAverage(result.data.avgPoint) });
           }
           if (result?.studentId !== session.subjectId)
             return reply(res, 403, "Источник не подтвердил владельца оценок.");

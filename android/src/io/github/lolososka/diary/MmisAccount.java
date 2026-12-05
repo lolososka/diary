@@ -152,7 +152,9 @@ final class MmisAccount {
                         Log.w("DiaryMmis", "Gradebook unavailable (HTTP " + grades.status + ")");
                         return response(502, null, null);
                     }
-                    JSONObject marks = new JSONObject().put("subjects", subjects(data(grades.body).getJSONArray("zachBook")));
+                    JSONObject book = data(grades.body);
+                    JSONObject marks = new JSONObject().put("subjects", subjects(book.getJSONArray("zachBook")))
+                        .put("average", book.opt("avgPoint"));
                     return active == session ? response(200, marks, session.scope) : response(401, null, null);
                 case "/api/mmis/schedule":
                 case "/api/mmis/journal":
@@ -291,7 +293,7 @@ final class MmisAccount {
         Log.i("DiaryMmis", "Journals loaded " + loaded + "/" + ids.size() + ", unavailable "
             + unavailable + ", entries " + marks.length());
         return new JSONObject().put("marks", marks).put("attendanceDays", attendance).put("complete", complete)
-            .put("loaded", loaded).put("total", ids.size());
+            .put("loaded", loaded).put("total", ids.size()).put("attendanceVersion", 2);
     }
 
     private static void appendJournalMarks(JSONObject journal, long studentId, LocalDate today,
@@ -324,15 +326,22 @@ final class MmisAccount {
         JSONArray dates = journal.getJSONArray("journalDates");
         Set<String> seen = new LinkedHashSet<>();
         for (int i = 0; i < dates.length(); i++) {
-            JSONObject item = dates.getJSONObject(i);
-            String dateId = item.getString("dateID");
+            JSONObject item = dates.optJSONObject(i);
+            if (item == null || item.optBoolean("virtual") || item.optBoolean("isVirtual")) continue;
+            String dateId = item.optString("dateID");
             String rawDate = field(item, "date", 10);
-            if (rawDate.isEmpty() || !seen.add(dateId)) continue;
-            LocalDate lessonDate = LocalDate.parse(rawDate);
-            if (lessonDate.isAfter(today)) continue;
+            if (!dateId.matches("[0-9]+") || rawDate.isEmpty()) continue;
+            LocalDate lessonDate;
+            try {
+                lessonDate = LocalDate.parse(rawDate);
+            } catch (java.time.format.DateTimeParseException ignored) {
+                continue;
+            }
+            if (lessonDate.isAfter(today) || !seen.add(dateId)) continue;
             String date = lessonDate.toString();
             JSONObject value = values.get(own.optInt(dateId, 0));
             String code = value == null ? "" : absenceCode(field(value, "value", 40));
+            if (code.isEmpty() && value != null && value.optBoolean("isPass")) code = "other";
             // Actual journal columns can have a blank grade cell. Virtual schedule
             // columns are separate in MMIS and are not part of journalDates.
             if (lessonDate.isBefore(today) || item.optBoolean("confirmedTeacher") || value != null) {
@@ -350,7 +359,7 @@ final class MmisAccount {
             double number = value.optDouble("numberValue");
             if (!(number >= 2 && number <= 5) && label.matches("[2-5]"))
                 number = Double.parseDouble(label);
-            boolean absence = !code.isEmpty() || value.optBoolean("isPass");
+            boolean absence = !code.isEmpty();
             if (target.length() >= 5000) throw new JSONException("Too many journal marks");
             target.put(new JSONObject().put("date", date)
                 .put("subject", subject).put("teacher", teacher).put("kind", kind)
@@ -429,10 +438,13 @@ final class MmisAccount {
             }
             marks.put(new JSONObject()
                 .put("value", numeric ? mark : JSONObject.NULL)
-                .put("label", numeric ? "" : label)
+                .put("label", label)
                 .put("date", date)
                 .put("kind", field(row, "controlForm", 80))
-                .put("teacher", field(row, "teacherName", 160)));
+                .put("teacher", field(row, "teacherName", 160))
+                .put("course", row.optInt("course"))
+                .put("semester", row.optInt("sem"))
+                .put("session", row.optInt("session")));
         }
         JSONArray result = new JSONArray();
         for (Map.Entry<String, JSONArray> subject : bySubject.entrySet())

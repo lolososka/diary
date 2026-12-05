@@ -8,6 +8,12 @@ function text(value, limit, required = false) {
   return value.trim();
 }
 
+export function normalizeGradeAverage(value) {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const score = typeof value === "number" ? value : Number(value.trim().replace(",", "."));
+  return Number.isFinite(score) && score >= 1 && score <= 5 ? score : null;
+}
+
 export function normalizeGrades(subjects) {
   if (!Array.isArray(subjects) || subjects.length > 200)
     throw new Error("Неверный список дисциплин MMIS.");
@@ -44,12 +50,18 @@ export function normalizeGrades(subjects) {
         )
           throw new Error("Неверная дата оценки.");
       }
+      const period = {};
+      for (const key of ["course", "semester", "session"]) {
+        const number = typeof mark[key] === "number" || typeof mark[key] === "string" ? Number(mark[key]) : 0;
+        if (Number.isInteger(number) && number > 0 && number <= 40) period[key] = number;
+      }
       return {
         value,
         label: text(mark.label ?? "", 40),
         date: date ?? null,
         kind: text(mark.kind ?? "", 80),
         teacher: text(mark.teacher ?? "", 160),
+        ...period,
       };
     });
     marks.sort((a, b) => (b.date || "").localeCompare(a.date || ""));

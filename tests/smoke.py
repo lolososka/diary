@@ -136,6 +136,8 @@ class Smoke(unittest.TestCase):
         self.context.set_offline(True)
         page.reload()
         expect(page.locator(".lesson")).to_have_count(5)
+        expect(page.get_by_role("button", name="Добавить пару")).to_have_count(0)
+        expect(page.locator("button.lesson")).to_have_count(0)
         expect(page.locator(".teacher").first).to_have_text("Иванова Елена Викторовна")
         self.assertTrue(page.evaluate("document.fonts.ready.then(() => document.fonts.check('700 14px Manrope', 'Дневник'))"))
 
@@ -429,6 +431,22 @@ class Smoke(unittest.TestCase):
         expect(page.locator(".profile-metric dd").nth(1)).to_contain_text("25%")
         expect(page.get_by_role("region", name="Зачётная книжка").locator(".grade")).to_have_text("4")
 
+    def test_flame_has_a_tier_for_300_days(self):
+        page = self.page
+        current = date(2026, 12, 3)
+        history = {(current - timedelta(days=i)).isoformat(): {"total": 2} for i in range(1, 300)}
+        page.evaluate("""(history) => localStorage.setItem("diary.v1", JSON.stringify({
+            groups: [{id: "local", name: "Моя группа"}], group: "local", days: {},
+            mmisJournal: {at: "2026-12-03T11:00:00Z", complete: true, marks: [],
+                attendanceDays: {"2026-12-03": {total: 2}}, priorAttendanceDays: history}
+        }))""", history)
+        page.reload()
+        flame = page.locator("#flame")
+        expect(flame).to_have_attribute("data-tier", "diamond")
+        expect(flame).to_have_text("300")
+        flame.click()
+        expect(page.get_by_text("300 дн. без СО · высший уровень")).to_be_visible()
+
     def test_account_ui_keeps_imports_with_the_signed_in_student(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
         self.addCleanup(context.close)
@@ -533,8 +551,11 @@ class Smoke(unittest.TestCase):
             "lessons": [{"date": "2026-12-03", "number": 1, "name": "История", "room": "237"}],
         }))
         gradebook_value = 4
+        official_average = "4,73"
         page.route("**/api/mmis/grades", lambda route: route.fulfill(headers=headers, json={
-            "subjects": [{"subject": "История", "marks": [{"value": gradebook_value, "date": "2026-12-03"}]},
+            "average": official_average,
+            "subjects": [{"subject": "История", "marks": [
+                {"value": gradebook_value, "date": "2026-12-03", "course": 2, "semester": 3}]},
                          {"subject": "Физика", "marks": [{"value": None, "label": "Зачёт"}]}],
         }))
         page.route("**/api/mmis/journal", lambda route: route.fulfill(headers=headers, json={
@@ -546,7 +567,8 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_role("button", name="Моя учебная группа")).to_be_visible()
         expect(page.locator(".lesson")).to_contain_text("История")
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("4")
+        expect(page.locator(".profile-metric dd").first).to_have_text("4,73")
+        expect(page.get_by_text("2 курс, 3 семестр", exact=False)).to_be_visible()
         expect(page.locator(".profile-grade .grade")).to_have_text(["4", "Зачёт"])
         expect(page.locator("#flame")).to_have_text("1")
         for width, height in [(320, 640), (430, 932), (768, 1024), (1366, 768)]:
@@ -560,9 +582,10 @@ class Smoke(unittest.TestCase):
         page.get_by_label("Дисциплина").select_option("История")
         expect(page.locator(".profile-grade .grade")).to_have_text(["4"])
         gradebook_value = 3
+        official_average = "4,67"
         page.get_by_role("button", name="Обновить", exact=True).click()
         expect(page.locator(".profile-grade .grade")).to_have_text(["3"])
-        expect(page.locator(".profile-metric dd").first).to_have_text("3")
+        expect(page.locator(".profile-metric dd").first).to_have_text("4,67")
         expect(page.get_by_role("button", name="Весь журнал")).to_have_count(0)
 
     def test_hosted_browser_asks_for_login_only_when_signed_out(self):
@@ -749,7 +772,7 @@ class Smoke(unittest.TestCase):
                 "schedule": {"group": "Моя группа", "lessons": [
                     {"date": "2026-12-03", "number": 1, "name": "Физика"},
                 ]},
-                "journal": {"complete": True, "marks": [], "attendanceDays": {}},
+                "journal": {"complete": True, "marks": [], "attendanceDays": {}, "attendanceVersion": 2},
             }
             route.fulfill(headers={"X-Diary-Account": scope}, json=data[section])
 
