@@ -1,12 +1,12 @@
 import { getSyncUrl, fetchCsv, readCsvResponse } from "./sync.js";
-import { normalizeGrades } from "./grades.js";
+import { normalizeGradeAverage, normalizeGrades } from "./grades.js";
 import { collegeGroups } from "./college-groups.js";
 const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.18";
+const VERSION = "1.1.20";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -144,25 +144,25 @@ function dayLessons(d) {
     return list || (viewedSchedule.source === "Расписание ММИС" ? [] : null);
   }
   const k = group().id + "@" + daykey(d);
-  if (Object.hasOwn(store.days, k)) return store.days[k];
   if (group().id === mmisGroupId && store.mmisSchedule) {
     const { days, from, to } = store.mmisSchedule;
     const day = daykey(d);
     if (day >= from && day <= to) return days[day] || [];
   }
+  if (Object.hasOwn(store.days, k)) return store.days[k];
   return null;
 }
 function lessons() {
   return dayLessons(date) || [];
 }
 function visibleLessons(list) {
-  const entries = list.map((lesson, index) => ({ lesson, index }));
+  const entries = [...list];
   if (list.some((l, i) => (l.number || i + 1) === 4)) return entries;
   const before = list.some((l, i) => !l.free && (l.number || i + 1) < 4);
   const after = list.findIndex((l, i) => !l.free && (l.number || i + 1) > 4);
   if (before && after !== -1) {
     const gap = list.findIndex((l, i) => (l.number || i + 1) > 4);
-    entries.splice(gap, 0, { lesson: { name: "Окно", free: true, number: 4 } });
+    entries.splice(gap, 0, { name: "Окно", free: true, number: 4 });
   }
   return entries;
 }
@@ -182,16 +182,6 @@ function dayState(d) {
             ? n + " пары"
             : n + " пар",
   };
-}
-function update(list) {
-  const next = { ...store, days: { ...store.days } };
-  next.days[key()] = list
-    .map((l, i) => ({ ...l, number: l.number || i + 1 }))
-    .sort((a, b) => a.number - b.number);
-  if (!save(next)) return false;
-  store = next;
-  render();
-  return true;
 }
 let colorMode;
 function appearance() {
@@ -329,30 +319,28 @@ function renderSchedule(keepWeek = false) {
           : `<div class="empty">${icon("calendar")}<p>Расписание не добавлено</p>${browserApp && isHome
             ? `<div class="actions empty-actions"><button class="primary" data-action="search">Выбрать группу</button><button class="secondary" data-action="importData">Импорт CSV</button>
                 ${hasMmisAccount ? (!currentMmisSession?.connected ? '<button class="secondary" data-action="mmisAccount">Войти в ММИС</button>' : "") : webLoginLink()}</div>`
-            : '<p class="note">Можно внести пары вручную или отметить день свободным.</p><button class="secondary" data-action="markFree">Нет пар</button>'}</div>`
+            : ""}</div>`
         : `<div class="empty">${icon("coffee")}<p>Нет пар</p></div>`;
-  const entries = browsing ? ls.map((lesson) => ({ lesson })) : visibleLessons(ls);
-  entries.forEach(({ lesson: l, index }, i) => {
+  const entries = browsing ? ls : visibleLessons(ls);
+  entries.forEach((l, i) => {
     if (l.free && !store.windows) return;
     const journalMarks = journal.get(l.number) || [];
     const supplied = journalMarks.map((mark) => mark.label).join(" · ");
-    const grade = l.grade && l.grade !== "—" ? l.grade : supplied || "—";
-    const editable = index !== undefined && !browsing;
-    const tag = editable ? "button" : "div";
+    const grade = supplied || l.grade || "—";
     const time = l.start && l.end ? `<span>${esc(l.start)}–${esc(l.end)}${l.replacement ? " · Замена" : ""}</span>` : "";
     const teacher = l.teacher ? `<span class="teacher">${esc(l.teacher)}</span>` : "";
     const room = l.room ? `<span class="room">${icon("door")}${isHome ? "" : "Кабинет "}${esc(l.room)}</span>` : "";
     const details = isHome
       ? `${time || room ? `<span class="lesson-meta">${time}${room}</span>` : ""}${teacher}`
       : `${time ? `<span class="teacher">${time}</span>` : ""}${teacher}${room}${browsing && l.group ? `<span class="teacher">${esc(l.group)}</span>` : ""}`;
-    html += `<${tag} class="lesson ${l.free ? "free" : ""}" ${editable ? `data-lesson="${index}"` : ""}><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
+    html += `<div class="lesson ${l.free ? "free" : ""}"><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</div>`;
   });
   const source = browsing ? "" : store.syncedDays[key()]
         ? "Источник · MMIS"
         : store.imports[key()]
           ? "Источник · CSV"
           : "";
-  html += `${isMmisGroup || browsing ? "" : `<button class="secondary add-lesson" data-action="addLesson">${icon("plus")} Добавить пару</button>`}${source && (!isHome || !isMmisGroup) ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
+  html += `${source && (!isHome || !isMmisGroup) ? `<p class="note">${source}</p>` : ""}${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
   const week = keepWeek ? main.querySelector(".week") : null;
   if (week?.dataset.week === daykey(monday)) {
     main.querySelector(".schedule-content").innerHTML = html.slice(contentStart);
@@ -554,24 +542,29 @@ async function openFoundSchedule(item) {
 function attendanceStats(journal) {
   if (!journal?.attendanceDays) return null;
   if (attendanceCache.has(journal)) return attendanceCache.get(journal);
-  const days = Object.entries(journal.attendanceDays).sort(([a], [b]) => a.localeCompare(b));
+  const days = Object.entries({ ...journal.priorAttendanceDays, ...journal.attendanceDays })
+    .sort(([a], [b]) => a.localeCompare(b));
   let total = 0, missed = 0, duties = 0, streak = 0;
+  const breakdown = { duty: 0, ok: 0, so: 0, other: 0 };
   let paused = false;
-  for (const [, day] of days) {
-    total += day.total;
-    missed += day.duty + day.ok + day.so;
-    if (day.duty) duties++;
+  for (const [date, day] of days) {
+    if (Object.hasOwn(journal.attendanceDays, date)) {
+      total += day.total;
+      missed += day.duty + day.ok + day.so + day.other;
+      for (const key of Object.keys(breakdown)) breakdown[key] += day[key];
+      if (day.duty) duties++;
+    }
     if (day.so) {
       streak = 0;
       paused = false;
     } else if (day.duty) {
       paused = true;
-    } else if (day.ok < day.total) {
+    } else if (day.ok + day.other < day.total) {
       streak++;
       paused = false;
     }
   }
-  const stats = total ? { total, missed, duties, streak, paused } : null;
+  const stats = total ? { total, missed, duties, streak, paused, breakdown } : null;
   attendanceCache.set(journal, stats);
   return stats;
 }
@@ -591,22 +584,25 @@ function renderProfile() {
   const lessonMarks = gradebookMarks.length ? [] : attendance?.marks.filter((mark) => !mark.attendance) ?? [];
   const marks = gradebookMarks.length ? gradebookMarks : lessonMarks;
   const scores = gradebookMarks.filter(({ value }) => Number.isFinite(value));
-  const average = scores.length ? numberText(scores.reduce((sum, { value }) => sum + value, 0) / scores.length, 2) : "—";
-  const metric = (name, value, note = "") => `<div class="profile-metric glass"><dt>${name}</dt><dd>${value}${note ? `<small class="muted metric-note">${note}</small>` : ""}</dd></div>`;
+  const officialAverage = gradebook?.average ?? null;
+  const average = officialAverage ?? (scores.length ? scores.reduce((sum, { value }) => sum + value, 0) / scores.length : null);
+  const metric = (name, value, note = "") => `<div class="profile-metric glass"><dt>${name}${note ? `<small class="muted metric-note">${note}</small>` : ""}</dt><dd>${value}</dd></div>`;
   const subjects = [...new Set(marks.map(({ subject }) => subject))].sort((a, b) => a.localeCompare(b, "ru"));
   if (!subjects.includes(profileSubject)) profileSubject = "";
   const canRefresh = session?.connected && session.grades;
+  const absenceNote = stats && `${stats.missed} из ${stats.total} ч${attendance.complete ? "" : " по доступным данным"}`;
   const status = profileRefresh ? "Обновляю зачётку…" : session?.expired
     ? "Войди снова, чтобы обновить данные." : profileGradeNotice || (gradebookMarks.length ? "" : gradebook
       ? "В зачётке пока нет оценок." : canRefresh ? "Зачётка ещё не загружена." : session?.connected
         ? "ММИС пока не предоставил зачётку." : "Войди в ММИС, чтобы открыть зачётку.");
   main.innerHTML = `
     <dl class="profile-metrics">
-      ${metric("Средний балл", average)}
-      ${metric("Пропуски", stats ? numberText(100 * stats.missed / stats.total) + "%" : "—",
-        stats ? `${stats.missed} из ${stats.total} ч${attendance.complete ? "" : " по доступным данным"}` : "")}
+      ${metric("Средний балл", average === null ? "—" : numberText(average, officialAverage === null ? 2 : 8),
+        officialAverage !== null ? "По данным ММИС" : average === null ? "" : "По числовым оценкам")}
+      ${metric("Пропуски", stats ? numberText(100 * stats.missed / stats.total) + "%" : "—", absenceNote)}
       ${metric("Наряды", stats ? stats.duties : "—", "Дни с отметкой Д")}
     </dl>
+    ${stats?.missed ? `<p class="note attendance-breakdown">Часы пропусков · Д ${stats.breakdown.duty} · ОК ${stats.breakdown.ok} · СО ${stats.breakdown.so}${stats.breakdown.other ? ` · другие ${stats.breakdown.other}` : ""}</p>` : ""}
     <section class="profile-grades" aria-labelledby="profile-grades-title">
       <div class="bar"><h2 id="profile-grades-title">${imported ? "Импортированные оценки" : "Зачётная книжка"}</h2>
         ${canRefresh ? '<button class="secondary compact" id="profile-grade-refresh">Обновить</button>' : ""}</div>
@@ -631,7 +627,9 @@ function renderProfile() {
     const filtered = profileSubject ? marks.filter(({ subject }) => subject === profileSubject) : marks;
     const rows = filtered.slice(start, profileMarkLimit).map((mark) => {
       const when = mark.date ? fmt(new Date(mark.date + "T12:00:00"), { day: "numeric", month: "short", year: "numeric" }) : "";
-      const details = [when, mark.kind, mark.teacher].filter(Boolean).join(" · ");
+      const period = [mark.course ? `${mark.course} курс` : "", mark.session ? `${mark.session} сессия`
+        : mark.semester ? `${mark.semester} семестр` : ""].filter(Boolean).join(", ");
+      const details = [period, when, mark.kind, mark.teacher].filter(Boolean).join(" · ");
       const color = mark.value === 2 ? "red" : mark.value === null ? "blue" : "";
       return `<div class="profile-grade glass"><span><strong>${esc(mark.subject)}</strong>
         ${details ? `<small class="muted">${esc(details)}</small>` : ""}</span>
@@ -690,30 +688,47 @@ function renderFlame() {
   button.hidden = hasMmisAccount && !currentMmisSession?.connected;
   const stats = attendanceStats(store.mmisJournal);
   const days = stats?.streak ?? 0;
-  const tier = stats?.paused ? "paused" : !days ? "idle" : days <= 7 ? "warm" :
-    days <= 14 ? "rose" : days <= 29 ? "violet" : "aurora";
+  const reached = flameMilestones.findLast(([goal]) => goal <= days);
+  const tier = stats?.paused ? "paused" : reached?.[1] ?? "idle";
   const description = !stats ? "Огонёк · пока нет данных" : `Огонёк · ${days} дн. без СО${stats.paused ? " · пауза" : ""}`;
   if (button.dataset.tier !== tier) button.dataset.tier = tier;
+  button.classList.toggle("flame-sparkling", days >= 15 && !stats?.paused);
   if (button.getAttribute("aria-label") !== description) {
     button.querySelector("span").textContent = stats ? days : "–";
     button.setAttribute("aria-label", description);
   }
 }
 
+const flameMilestones = [
+  [1, "warm"], [8, "rose"], [15, "violet"], [30, "aurora"], [45, "mint"],
+  [60, "cobalt"], [75, "coral"], [90, "gold"], [120, "plasma"], [150, "frost"],
+  [180, "jade"], [210, "ember"], [240, "prism"], [270, "nova"], [300, "diamond"],
+];
+
 function showFlameMessage() {
   const button = $("#flame");
   const message = $("#flame-message");
   const stats = attendanceStats(store.mmisJournal);
+  const next = stats && flameMilestones.find(([goal]) => goal > stats.streak)?.[0];
   message.textContent = !stats ? "Огонёк появится после загрузки журнала." :
-    stats.paused ? "Твой огонёк потух, но не погас" : `${stats.streak} дн. без СО`;
-  if (stats?.paused && store.motion && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    stats.paused ? "Твой огонёк потух, но не погас" :
+      next ? `${stats.streak} дн. без СО · следующий цвет на ${next}-й день` :
+        `${stats.streak} дн. без СО · высший уровень`;
+  if (stats && store.motion && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     const flame = button.querySelector("svg");
     for (const animation of flame.getAnimations()) animation.cancel();
     flame.animate([
       { transform: "translateY(0) scale(1)", filter: "brightness(1)" },
-      { transform: "translateY(-5px) scale(.8, 1.28) rotate(-8deg)", filter: "brightness(1.7) drop-shadow(0 0 7px #ffb25a)" },
+      { transform: "translateY(-5px) scale(.8, 1.28) rotate(-8deg)", filter: "brightness(1.7) drop-shadow(0 0 7px var(--fire-tip))" },
       { transform: "translateY(1px) scale(1.16, .86) rotate(5deg)", filter: "brightness(1.25)" },
       { transform: "translateY(0) scale(1)", filter: "brightness(1)" },
+    ], { duration: 760, easing: "ease-out" });
+    const sparks = flame.querySelector(".flame-sparks");
+    for (const animation of sparks.getAnimations()) animation.cancel();
+    sparks.animate([
+      { opacity: 0, transform: "translateY(3px) scale(.65)" },
+      { opacity: 1, transform: "translateY(-2px) scale(1)" },
+      { opacity: 0, transform: "translateY(-8px) scale(1.25)" },
     ], { duration: 760, easing: "ease-out" });
   }
 }
@@ -747,7 +762,42 @@ function renderSettings() {
     ${link("https://mmis.ru/programs/mmis", "ММИС Университет")}
     <h2 class="section">Данные на устройстве</h2>
     ${action("calendar", "Резервная копия", "backup")}
+    ${currentMmisSession?.admin ? action("settings", "Админ-панель", "admin") : ""}
     <div class="setting">${icon("info")}<span>Diary</span><small class="muted">${VERSION}</small></div>`;
+}
+
+function showAdminPanel() {
+  if (!hostedMmis || !currentMmisSession?.admin) return;
+  showModal(`<h2>Админ-панель Diary</h2><p class="note" role="status" id="admin-status">Загружаю статистику…</p>
+    <div id="admin-content"></div>
+    <div class="actions"><button type="button" class="secondary" data-action="close">Закрыть</button>
+    <button type="button" class="primary" id="admin-refresh">Обновить</button></div>`);
+  const status = $("#admin-status"), content = $("#admin-content"), refresh = $("#admin-refresh");
+  const names = { gradebook: "Зачётная книжка", schedule: "Расписание", attendance: "Посещаемость", login: "Вход в ММИС" };
+  refresh.onclick = async () => {
+    const operator = currentMmisSession.scope;
+    refresh.disabled = true;
+    try {
+      const response = await fetch("/api/diary/admin", { cache: "no-store", signal: AbortSignal.timeout(12_000) });
+      if (!response.ok) throw new Error();
+      const { startedAt, active, logins, requests, errors, events } = await response.json();
+      if (!modal.open || !status.isConnected || currentMmisSession?.scope !== operator) return;
+      const date = (value) => new Date(value).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" });
+      status.textContent = `Статистика с запуска сервера · ${date(startedAt)}`;
+      const cards = [["Активные аккаунты", active], ["Входы", logins], ["Запросы приложения", requests], ["Ошибки сервера", errors]];
+      content.innerHTML = `<dl class="admin-metrics">${cards.map(([name, count]) =>
+        `<div class="profile-metric glass"><dt>${name}</dt><dd>${esc(count)}</dd></div>`).join("")}</dl>
+        <h3>Последние события</h3>${events.length ? `<ol class="admin-events">${events.map((event) =>
+          `<li><span><strong>${esc(names[event.kind] || "Запрос")}</strong><small class="muted">${esc(date(event.at))}${event.kind === "login" ? "" : ` · ${esc(event.ms)} мс`}</small></span>
+          <span class="admin-http ${event.status >= 400 ? "admin-error" : ""}">${esc(event.status)}</span></li>`).join("")}</ol>` :
+          '<p class="note">Событий пока нет.</p>'}`;
+    } catch {
+      status.textContent = "Не удалось открыть статистику. Проверь вход через ММИС.";
+    } finally {
+      refresh.disabled = false;
+    }
+  };
+  refresh.click();
 }
 
 function openMmis() {
@@ -882,7 +932,7 @@ function refreshMmisData(session) {
     refresh("schedule", store.mmisSchedule, 5, refreshMmisSchedule);
   }
   if (canReadJournal(session))
-    refresh("journal", store.mmisJournal?.attendanceDays && store.mmisJournal,
+    refresh("journal", store.mmisJournal?.attendanceVersion === 2 && store.mmisJournal,
       store.mmisJournal?.complete ? 15 : 5, refreshMmisJournal);
 }
 
@@ -961,20 +1011,22 @@ function journalSnapshot(data, at) {
   const loaded = Number.isInteger(data.loaded) && data.loaded >= 0 ? data.loaded : null;
   const total = Number.isInteger(data.total) && data.total >= loaded ? data.total : null;
   const snapshot = { at, complete: data.complete === true, loaded, total, marks };
-  if (data.attendanceDays !== undefined) {
-    if (!data.attendanceDays || typeof data.attendanceDays !== "object" || Array.isArray(data.attendanceDays))
+  if (data.attendanceVersion === 2) snapshot.attendanceVersion = 2;
+  for (const [key, limit] of [["attendanceDays", 370], ["priorAttendanceDays", 730]]) {
+    if (data[key] === undefined) continue;
+    if (!data[key] || typeof data[key] !== "object" || Array.isArray(data[key]))
       throw new Error("ММИС вернул неизвестные данные о посещаемости.");
-    const entries = Object.entries(data.attendanceDays);
-    if (entries.length > 370) throw new Error("ММИС вернул неизвестные данные о посещаемости.");
-    snapshot.attendanceDays = {};
+    const entries = Object.entries(data[key]);
+    if (entries.length > limit) throw new Error("ММИС вернул неизвестные данные о посещаемости.");
+    snapshot[key] = {};
     for (const [date, counts] of entries) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || daykey(new Date(date + "T12:00:00")) !== date || !counts)
         throw new Error("ММИС вернул неизвестный день посещаемости.");
-      const { total, duty = 0, ok = 0, so = 0 } = counts;
-      if (![total, duty, ok, so].every((count) => Number.isInteger(count) && count >= 0) ||
-          total < 1 || total > 500 || duty + ok + so > total)
+      const { total, duty = 0, ok = 0, so = 0, other = 0 } = counts;
+      if (![total, duty, ok, so, other].every((count) => Number.isInteger(count) && count >= 0) ||
+          total < 1 || total > 500 || duty + ok + so + other > total)
         throw new Error("ММИС вернул неизвестный итог посещаемости.");
-      snapshot.attendanceDays[date] = { total, duty, ok, so };
+      snapshot[key][date] = { total, duty, ok, so, other };
     }
   }
   return snapshot;
@@ -1001,10 +1053,21 @@ async function fetchMmisJournal(session, signal) {
   }
   if (!response.ok) throw new Error("Не удалось получить журнал ММИС.");
   if (response.headers.get("X-Diary-Account") !== session.scope) return null;
-  const latest = journalSnapshot(await response.json(), new Date().toISOString());
+  const data = await response.json();
+  const latest = journalSnapshot({ ...data, priorAttendanceDays: undefined }, new Date().toISOString());
   if (signal.aborted || storageKey !== accountKey) return null;
-  if (!latest.complete && store.mmisJournal?.complete && store.mmisJournal.attendanceDays)
+  const previous = store.mmisJournal;
+  const schoolYearStart = (d) => `${d.getFullYear() - (d.getMonth() < 8 ? 1 : 0)}-09-01`;
+  const boundary = schoolYearStart(today());
+  if (!latest.complete && previous?.complete && previous.attendanceDays &&
+      schoolYearStart(new Date(previous.at)) === boundary)
     throw new Error("ММИС вернул только часть журналов. Показана предыдущая копия.");
+  if (previous?.attendanceDays && latest.attendanceDays) {
+    const history = { ...previous.priorAttendanceDays, ...previous.attendanceDays };
+    const dates = Object.keys(history).filter((date) => date < boundary && !Object.hasOwn(latest.attendanceDays, date))
+      .sort().slice(-730);
+    if (dates.length) latest.priorAttendanceDays = Object.fromEntries(dates.map((date) => [date, history[date]]));
+  }
   const next = { ...store, mmisJournal: latest };
   if (save(next)) {
     store = next;
@@ -1120,6 +1183,7 @@ async function fetchMmisGrades(session, signal) {
   const marks = {
     at: new Date().toISOString(),
     subjects: normalizeGrades(data.subjects),
+    average: normalizeGradeAverage(data.average),
   };
   const next = { ...store, mmisGrades: marks };
   const saved = save(next);
@@ -1361,65 +1425,6 @@ function showModal(html) {
   modal.querySelector("h2").id = "dialog-title";
   modal.setAttribute("aria-labelledby", "dialog-title");
   if (!modal.open) modal.showModal();
-}
-function editLesson(i) {
-  const list = [...lessons()],
-    l = list[i] || { name: "", teacher: "", room: "", grade: "—", free: false };
-  let selected = l.grade || "—";
-  showModal(
-    `<h2>${i === list.length ? "Новая пара" : "Редактировать пару"}</h2><form id="lessonForm"><div class="formrow"><label for="lnumber">Номер пары</label><input id="lnumber" class="input" type="number" min="1" max="12" required value="${l.number || (i === list.length ? Math.max(0, ...list.map((x, j) => x.number || j + 1)) + 1 : i + 1)}"></div><div class="formrow"><label for="lname">Предмет</label><input id="lname" class="input" maxlength="100" value="${esc(l.free ? "" : l.name)}" placeholder="Название предмета"></div><div class="formrow"><label for="lteacher">ФИО преподавателя</label><input id="lteacher" class="input" maxlength="100" value="${esc(l.teacher || "")}"></div><div class="formrow"><label for="lroom">Кабинет</label><input id="lroom" class="input" maxlength="40" value="${esc(l.room || "")}"></div><div class="formrow"><label><input type="checkbox" id="lfree" ${l.free ? "checked" : ""}> Окно</label></div><div class="grades">${["2", "3", "4", "5", "—"].map((g) => `<button type="button" class="grade ${g === "2" ? "red" : g === "—" ? "blue" : ""}" data-grade="${g}" aria-pressed="${selected === g}" style="${selected === g ? "outline:2px solid var(--fg)" : ""}">${g}</button>`).join("")}</div><div class="actions"><button class="secondary" type="button" data-action="close">Отмена</button><button class="primary" type="submit">Сохранить</button></div></form>${i < list.length ? '<button class="secondary" style="width:100%;margin-top:10px" data-action="deleteLesson">Удалить пару</button>' : ""}`,
-  );
-  modal.querySelectorAll("[data-grade]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        selected = b.dataset.grade;
-        modal.querySelectorAll("[data-grade]").forEach((x) => {
-          x.style.outline = x === b ? "2px solid var(--fg)" : "";
-          x.setAttribute("aria-pressed", String(x === b));
-        });
-      }),
-  );
-  $("#lessonForm").onsubmit = (e) => {
-    e.preventDefault();
-    const free = $("#lfree").checked,
-      name = $("#lname").value.trim();
-    if (!free && !name) {
-      $("#lname").focus();
-      return;
-    }
-    const number = Number($("#lnumber").value);
-    if (
-      !Number.isInteger(number) ||
-      number < 1 ||
-      number > 12 ||
-      list.some((x, j) => j !== i && (x.number || j + 1) === number)
-    ) {
-      notify("Проверь номер пары: он уже занят или вне диапазона 1–12");
-      return;
-    }
-    list[i] = free
-      ? { name: "Окно", free: true, number }
-      : {
-          name,
-          teacher: $("#lteacher").value.trim(),
-          room: $("#lroom").value.trim(),
-          grade: selected,
-          number,
-        };
-    if (update(list)) {
-      modal.close();
-      notify("Сохранено");
-    }
-  };
-  const del = modal.querySelector("[data-action=deleteLesson]");
-  if (del)
-    del.onclick = () => {
-      list.splice(i, 1);
-      if (update(list)) {
-        modal.close();
-        notify("Пара удалена");
-      }
-    };
 }
 function addGroup() {
   showModal(
@@ -1939,6 +1944,7 @@ function validateBackup(text) {
       clean[field] = {
         at: snapshot.at,
         subjects: normalizeGrades(snapshot.subjects),
+        average: field === "mmisGrades" ? normalizeGradeAverage(snapshot.average) : null,
       };
     }
   }
@@ -2155,10 +2161,6 @@ document.addEventListener("click", (e) => {
     }
     return;
   }
-  if (d.lesson !== undefined) {
-    editLesson(Number(d.lesson));
-    return;
-  }
   switch (d.action) {
     case "search":
       navigate("search");
@@ -2184,13 +2186,6 @@ document.addEventListener("click", (e) => {
       date = today();
       render();
       break;
-    case "markFree":
-      update([]);
-      break;
-    case "addLesson":
-      if (group().id === mmisGroupId) break;
-      editLesson(lessons().length);
-      break;
     case "addGroup":
       addGroup();
       break;
@@ -2208,6 +2203,9 @@ document.addEventListener("click", (e) => {
       break;
     case "mmisAccount":
       if (hasMmisAccount) mmisAccountDialog();
+      break;
+    case "admin":
+      showAdminPanel();
       break;
     case "webEntry":
       if (currentMmisSession?.connected) modal.close();

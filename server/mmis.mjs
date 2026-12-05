@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
-import { normalizeGrades } from "../docs/grades.js";
+import { normalizeGradeAverage, normalizeGrades } from "../docs/grades.js";
 import { reportMmisReachability } from "./mmis-probe.mjs";
 import { fetchStudentJournal } from "./mmis-journal.mjs";
 import {
@@ -16,6 +16,12 @@ const SESSION_TTL = 1800;
 const APK_RESULT_TTL = 120;
 const MAX_ACTIVE = 2000;
 const MAX_EXPORT = 2_000_000;
+const MAX_LOGS = 200;
+const monitored = new Map([
+  ["/api/mmis/grades", "gradebook"], ["/api/mmis/schedule", "schedule"],
+  ["/api/mmis/journal", "attendance"],
+]);
+const normalizedLogin = (value) => typeof value === "string" ? value.trim().toLowerCase() : "";
 const callbackPath = "/auth/mmis/callback";
 const apkStart = "/auth/mmis/apk/start";
 const apkReturn = "io.github.lolososka.diary://mmis/return";
@@ -132,7 +138,11 @@ function configFor(settings) {
   if ([...providers.values()].some((provider) => provider.mode === "password") &&
       (!settings.DIARY_SCOPE_SECRET || settings.DIARY_SCOPE_SECRET.length < 32))
     throw new Error("DIARY_SCOPE_SECRET must be at least 32 characters.");
-  return { publicOrigin, providers, scopeSecret: settings.DIARY_SCOPE_SECRET };
+  const adminOwner = (settings.DIARY_ADMIN_OWNER || "").trim();
+  if (adminOwner && (!/^[a-f0-9]{32}:[a-f0-9]{64}$/.test(adminOwner) ||
+      providers.get("eatk")?.mode !== "password"))
+    throw new Error("DIARY_ADMIN_OWNER requires a valid EATK owner verifier.");
+  return { publicOrigin, providers, adminOwner, scopeSecret: settings.DIARY_SCOPE_SECRET };
 }
 
 function cookie(name, value, maxAge) {
@@ -255,10 +265,13 @@ function mmisGradebook(result) {
     if (!subjects.has(key)) subjects.set(key, { subject: key, teacher, marks: [] });
     subjects.get(key).marks.push({
       value: numeric ? number : null,
-      label: numeric ? "" : label,
+      label,
       date,
       kind,
       teacher,
+      course: row.course,
+      semester: row.sem,
+      session: row.session,
     });
   }
   return normalizeGrades([...subjects.values()]);
@@ -378,6 +391,25 @@ export function createDiaryServer(settings) {
   const sessions = new Map();
   const revoked = new Map();
   const remembered = browserSessionCodec(cfg);
+  const events = [];
+  const totals = { logins: 0, requests: 0, errors: 0 };
+  const startedAt = new Date().toISOString();
+  function recordEvent(kind, status, elapsed) {
+    events.push({ kind, status, ms: Math.round(elapsed), at: new Date().toISOString() });
+    if (events.length > MAX_LOGS) events.shift();
+  }
+  function isOwnerLogin(username) {
+    if (!cfg.adminOwner) return false;
+    const [salt, expected] = cfg.adminOwner.split(":");
+    const actual = createHash("sha256").update(salt + "\0" + normalizedLogin(username)).digest("hex");
+    return timingSafeEqual(Buffer.from(actual), Buffer.from(expected));
+  }
+  const adminProof = (subjectId) => createHmac("sha256", cfg.scopeSecret)
+    .update(JSON.stringify(["diary:admin:v1", cfg.adminOwner, subjectId])).digest("hex");
+  function isAdmin(session) {
+    return Boolean(cfg.adminOwner && session?.provider.id === "eatk" && !session.apk &&
+      session.adminProof && timingSafeEqual(Buffer.from(session.adminProof), Buffer.from(adminProof(session.subjectId))));
+  }
 
   function getSession(req, id, isApk) {
     if (!id) return null;
@@ -572,10 +604,14 @@ export function createDiaryServer(settings) {
         const limit = Date.now() + REMEMBER_TTL * 1000;
         const expiresAt = !refreshToken && knownExpiry ? Math.min(knownExpiry, limit) : limit;
         const session = { ...account, apk: false, expiresAt, refreshToken, fingerprint, accessExpiresAt: knownExpiry };
+        if (record.provider.id === "eatk" && isOwnerLogin(username))
+          session.adminProof = adminProof(subjectId);
         const persistent = rememberedCookies(sessionId, session);
         session.remembered = Boolean(persistent);
         if (!persistent) session.expiresAt = Date.now() + SESSION_TTL * 1000;
         sessions.set(sessionId, session);
+        totals.logins++;
+        recordEvent("login", 303, 0);
         const seconds = Math.max(0, Math.ceil((session.expiresAt - Date.now()) / 1000));
         res.setHeader("Set-Cookie", [cookie(STATE_COOKIE, "", 0), cookie(SESSION_COOKIE, sessionId, seconds),
           ...(persistent || clearRemembered())]);
@@ -673,6 +709,22 @@ export function createDiaryServer(settings) {
 
       const apkId = apkSessionId(req);
       const id = apkId || cookieValue(req, SESSION_COOKIE);
+      const event = monitored.get(pathname);
+      if (event && method === "GET" && getSession(req, id, Boolean(apkId))) {
+        const start = performance.now();
+        res.once("finish", () => {
+          totals.requests++;
+          if (res.statusCode >= 500) totals.errors++;
+          recordEvent(event, res.statusCode, performance.now() - start);
+        });
+      }
+      if (pathname === "/api/diary/admin" && method === "GET") {
+        const session = getSession(req, id, Boolean(apkId));
+        if (!isAdmin(session)) return json(res, session ? 403 : 401, { error: "Нет доступа к панели." });
+        const scopes = new Set([...sessions.values()].filter((item) => item.expiresAt > Date.now())
+          .map(({ scope }) => scope));
+        return json(res, 200, { startedAt, active: scopes.size, ...totals, events: events.slice().reverse() });
+      }
       if (pathname === "/api/mmis/session" && method === "GET") {
         const session = getSession(req, id, Boolean(apkId));
         if (session)
@@ -684,6 +736,7 @@ export function createDiaryServer(settings) {
             grades: session.provider.mode === "password" || Boolean(session.provider.grades),
             schedule: session.provider.mode === "password",
             journal: session.provider.mode === "password",
+            ...(isAdmin(session) ? { admin: true } : {}),
           });
         const providers = [...cfg.providers.values()].map(
           ({ id: providerId, name }) => ({ id: providerId, name }),
@@ -795,7 +848,7 @@ export function createDiaryServer(settings) {
           if (session.provider.mode === "password") {
             const subjects = mmisGradebook(result);
             res.setHeader("X-Diary-Account", session.scope);
-            return json(res, 200, { subjects });
+            return json(res, 200, { subjects, average: normalizeGradeAverage(result.data.avgPoint) });
           }
           if (result?.studentId !== session.subjectId)
             return reply(res, 403, "Источник не подтвердил владельца оценок.");

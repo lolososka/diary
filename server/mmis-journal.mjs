@@ -21,16 +21,17 @@ function ownJournal(data, studentId, today) {
   const values = new Map();
   for (const value of journalVal) {
     const label = field(value?.value, 40);
-    const absence = absenceCodes.get(label.toUpperCase());
+    const absence = absenceCodes.get(label.toUpperCase()) || (value?.isPass ? "other" : "");
     if (!value?.isMark && !value?.isPass && !absence) continue;
-    values.set(String(value.id), { label, absence, attendance: Boolean(absence || value.isPass),
+    values.set(String(value.id), { label, absence, attendance: Boolean(absence),
       number: Number(value.numberValue) || (/^[2-5]$/.test(label) ? Number(label) : null) });
   }
   const seen = new Set();
   for (const item of journalDates) {
     const id = String(item?.dateID ?? "");
     const date = field(item?.date, 10);
-    if (!/^\d+$/.test(id) || seen.has(id) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date > today) continue;
+    if (item?.virtual || item?.isVirtual || !/^\d+$/.test(id) || seen.has(id) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(date) || date > today) continue;
     const parsed = new Date(date + "T00:00:00Z");
     if (!Number.isFinite(+parsed) || parsed.toISOString().slice(0, 10) !== date) continue;
     seen.add(id);
@@ -104,5 +105,5 @@ export async function fetchStudentJournal(studentId, getJson, isActive) {
   }
   const complete = listComplete && loaded === items.length;
   if (!complete && !loaded) throw new Error("MMIS journals are unavailable");
-  return { complete, loaded, total: items.length, marks, attendanceDays };
+  return { complete, loaded, total: items.length, marks, attendanceDays, attendanceVersion: 2 };
 }
