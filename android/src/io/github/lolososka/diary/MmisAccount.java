@@ -22,6 +22,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -42,6 +43,7 @@ final class MmisAccount {
     private static final String ORIGIN = "http://82.194.246.66";
     private static final String LOGIN = "/api/tokenauth";
     private static final String GRADES = "/api/EducationalActivity/ZachBook?studentID=null";
+    private static final String AVERAGE = "/api/mmis/average";
     private static final String RASP = "/api/Rasp?";
     private static final String JOURNAL_LIST = "/api/Journals/JournalList";
     private static final String JOURNAL = "/api/Journals/Journal?journalID=";
@@ -107,7 +109,7 @@ final class MmisAccount {
         Reply profile = request(LOGIN, null, token);
         JSONObject user = data(profile.body).getJSONObject("user");
         long id = user.getLong("userID");
-        if (profile.status != 200 || profile.body.optInt("state") != 1 || id >= 0)
+        if (profile.status != 200 || profile.body.optInt("state") != 1 || !validStudentId(id))
             throw new LoginFailure("Эта учётная запись не является аккаунтом студента.", false);
         saveSession(id, token);
     }
@@ -115,7 +117,7 @@ final class MmisAccount {
     static boolean accepts(String method, String path) {
         return "GET".equals(method) && path != null && ("/api/mmis/session".equals(path)
             || "/api/mmis/grades".equals(path) || "/api/mmis/schedule".equals(path)
-            || "/api/mmis/journal".equals(path)
+            || "/api/mmis/journal".equals(path) || AVERAGE.equals(path)
             || path.matches(CATALOG + "(group|teacher|room)")
             || path.matches(VIEW_SCHEDULE + "(group|teacher|prepod|room)/-?[1-9][0-9]{0,9}"))
             || "POST".equals(method) && "/auth/mmis/logout".equals(path);
@@ -135,12 +137,15 @@ final class MmisAccount {
                     if (session != null) {
                         info.put("scope", session.scope).put("name", SCHOOL).put("csv", false)
                             .put("grades", session.token != null).put("schedule", session.token != null)
+                            .put("profileAverage", session.token != null)
                             .put("expired", session.token == null);
                     }
                     return response(200, info, null);
                 case "/auth/mmis/logout":
                     clearSession(session, false);
                     return response(200, new JSONObject(), null);
+                case AVERAGE:
+                    return profileAverage(session);
                 case "/api/mmis/grades":
                     if (session == null || session.token == null) return response(401, null, null);
                     Reply grades = request(GRADES, null, session.token);
@@ -184,6 +189,33 @@ final class MmisAccount {
             Log.w("DiaryMmis", "MMIS request failed: " + error.getClass().getSimpleName());
             return response(502, null, null);
         }
+    }
+
+    private WebResourceResponse profileAverage(Session session) throws IOException, JSONException {
+        if (session == null || session.token == null) return response(401, null, null);
+        long id = session.studentId;
+        if (!validStudentId(id)) {
+            Reply profile = request(LOGIN, null, session.token);
+            JSONObject user = data(profile.body).optJSONObject("user");
+            id = user == null ? 0 : user.optLong("userID");
+            String salt = preferences.getString("scope-salt", "");
+            if (profile.status != 200 || profile.body.optInt("state") != 1 || !validStudentId(id)
+                    || salt.isEmpty() || !session.scope.equals(scopeFor(salt, id)))
+                return response(502, null, null);
+            session.studentId = id;
+        }
+        if (active != session) return response(401, null, null);
+        Reply reply = request("/api/EducationalActivity/StudentAvgMark?studentID=" + (-id), null, session.token);
+        Object value = data(reply.body).opt("avgMark");
+        if (reply.status != 200 || value == null ||
+                (!(value instanceof Number) && !(value instanceof String) && value != JSONObject.NULL))
+            return response(502, null, null);
+        JSONObject average = new JSONObject().put("average", value);
+        return active == session ? response(200, average, session.scope) : response(401, null, null);
+    }
+
+    private static boolean validStudentId(long studentId) {
+        return studentId < 0 && studentId >= -Integer.MAX_VALUE;
     }
 
     private static String schoolYear(LocalDate today) {
@@ -524,18 +556,27 @@ final class MmisAccount {
         return active;
     }
 
+    private static String scopeFor(String salt, long studentId) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                .digest((salt + ":eatk:" + studentId).getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : digest) hex.append(Character.forDigit((value & 0xff) >>> 4, 16))
+                .append(Character.forDigit(value & 15, 16));
+            return hex.toString();
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
     private synchronized void saveSession(long studentId, String token) throws Exception {
         String salt = preferences.getString("scope-salt", UUID.randomUUID().toString());
-        byte[] digest = MessageDigest.getInstance("SHA-256")
-            .digest((salt + ":eatk:" + studentId).getBytes(StandardCharsets.UTF_8));
-        StringBuilder hex = new StringBuilder(64);
-        for (byte value : digest) hex.append(Character.forDigit((value & 0xff) >>> 4, 16))
-            .append(Character.forDigit(value & 15, 16));
-        String scope = hex.toString();
+        String scope = scopeFor(salt, studentId);
         if (!preferences.edit().putString("scope-salt", salt).putString("scope", scope)
                 .putString("token", encrypt(token, scope)).commit())
             throw new IOException("Could not save Diary session");
         active = new Session(scope, token);
+        active.studentId = studentId;
         restored = true;
         ScheduleWidget.accountChanged(context);
     }
@@ -602,6 +643,7 @@ final class MmisAccount {
     private static final class Session {
         final String scope;
         final String token;
+        volatile long studentId;
 
         Session(String scope, String token) {
             this.scope = scope;

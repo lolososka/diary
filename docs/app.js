@@ -6,7 +6,7 @@ const MMIS_ANDROID =
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.21";
+const VERSION = "1.1.22";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -22,6 +22,7 @@ const localKey = "diary.v1";
 let storageKey = localKey;
 let currentMmisSession;
 let pendingMmisGrades;
+let pendingMmisAverage;
 let pendingMmisSchedule;
 let pendingMmisJournal;
 const canReadJournal = (session = currentMmisSession) => Boolean(session?.journal || (directMmis && session?.schedule));
@@ -606,8 +607,14 @@ function renderProfile() {
   const lessonMarks = gradebookMarks.length ? [] : attendance?.marks.filter((mark) => !mark.attendance) ?? [];
   const marks = gradebookMarks.length ? gradebookMarks : lessonMarks;
   const scores = gradebookMarks.filter(({ value }) => Number.isFinite(value));
-  const officialAverage = gradebook?.average ?? null;
-  const average = officialAverage ?? (scores.length ? scores.reduce((sum, { value }) => sum + value, 0) / scores.length : null);
+  const profileAverage = store.mmisAverage?.value ?? null;
+  const gradebookAverage = gradebook?.average ?? null;
+  const officialAverage = profileAverage ?? gradebookAverage;
+  const localAverage = !session?.connected && scores.length
+    ? scores.reduce((sum, { value }) => sum + value, 0) / scores.length : null;
+  const average = officialAverage ?? localAverage;
+  const averageSource = profileAverage !== null ? "Из профиля ММИС" :
+    gradebookAverage !== null ? "Из зачётки ММИС" : localAverage !== null ? "Расчёт Diary" : "";
   const metric = (name, value, note = "") => `<div class="profile-metric glass"><dt>${name}${note ? `<small class="muted metric-note">${note}</small>` : ""}</dt><dd>${value}</dd></div>`;
   const subjects = [...new Set(marks.map(({ subject }) => subject))].sort((a, b) => a.localeCompare(b, "ru"));
   if (!subjects.includes(profileSubject)) profileSubject = "";
@@ -620,7 +627,7 @@ function renderProfile() {
   main.innerHTML = `
     <dl class="profile-metrics">
       ${metric("Средний балл", average === null ? "—" : numberText(average, officialAverage === null ? 2 : 8),
-        officialAverage !== null ? "По данным ММИС" : average === null ? "" : "По числовым оценкам")}
+        averageSource)}
       ${metric("Пропуски", stats ? numberText(100 * stats.missed / stats.total) + "%" : "—", absenceNote)}
       ${metric("Наряды", stats ? stats.duties : "—", "Дни с отметкой Д")}
     </dl>
@@ -683,6 +690,7 @@ function renderProfile() {
 }
 
 async function refreshProfileGradebook(session) {
+  if (session.profileAverage) refreshMmisAverage(session).catch(() => {});
   const request = refreshMmisGrades(session);
   profileRefresh = request;
   $("#profile-grade-refresh").disabled = true;
@@ -837,6 +845,10 @@ function activateMmisSession(session) {
     : localKey;
   const gradesChanged = session.grades !== currentMmisSession?.grades;
   const accountChanged = nextKey !== storageKey;
+  if (accountChanged || !session.profileAverage) {
+    pendingMmisAverage?.controller.abort();
+    pendingMmisAverage = undefined;
+  }
   if (accountChanged || (gradesChanged && !session.grades)) {
     pendingMmisGrades?.controller.abort();
     pendingMmisGrades = undefined;
@@ -916,6 +928,7 @@ function refreshMmisData(session) {
     automaticRefreshAt.set(section, now);
     fetchLatest(session).catch(() => {});
   }
+  if (session.profileAverage) refresh("average", store.mmisAverage, 5, refreshMmisAverage);
   if (!directMmis && !session.schedule) {
     if (session.grades) refreshAutomaticGradebook(session);
     return;
@@ -1155,6 +1168,31 @@ function refreshMmisGrades(session) {
   });
   pendingMmisGrades = { controller, promise };
   return promise;
+}
+
+function refreshMmisAverage(session) {
+  if (pendingMmisAverage) return pendingMmisAverage.promise;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  const promise = fetchMmisAverage(session, controller.signal).finally(() => {
+    clearTimeout(timer);
+    if (pendingMmisAverage?.promise === promise) pendingMmisAverage = undefined;
+  });
+  pendingMmisAverage = { controller, promise };
+  return promise;
+}
+
+async function fetchMmisAverage(session, signal) {
+  const accountKey = "diary.mmis.v1." + session.scope;
+  const response = await fetch("/api/mmis/average", { cache: "no-store", signal });
+  if (!response.ok || response.headers.get("X-Diary-Account") !== session.scope) return;
+  const { average } = await response.json();
+  if (signal.aborted || storageKey !== accountKey) return;
+  const next = { ...store, mmisAverage: { at: new Date().toISOString(), value: normalizeGradeAverage(average) } };
+  if (save(next)) {
+    store = next;
+    updateMmisScreen("grades");
+  }
 }
 
 async function fetchMmisGrades(session, signal) {
@@ -1940,6 +1978,12 @@ function validateBackup(text) {
         average: field === "mmisGrades" ? normalizeGradeAverage(snapshot.average) : null,
       };
     }
+  }
+  if (typeof d.mmisAverage?.at === "string" && Number.isFinite(Date.parse(d.mmisAverage.at))) {
+    clean.mmisAverage = {
+      at: d.mmisAverage.at,
+      value: normalizeGradeAverage(d.mmisAverage.value),
+    };
   }
   if (ids.has(mmisGroupId) && typeof d.mmisSchedule?.at === "string" &&
       !isNaN(Date.parse(d.mmisSchedule.at)) && d.mmisSchedule.days &&
