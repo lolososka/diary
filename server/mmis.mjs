@@ -395,6 +395,10 @@ async function fetchForSession(session, destination, accept) {
 
 export function createDiaryServer(settings) {
   const cfg = configFor(settings);
+  const studyAiKey = settings.DIARY_OPENAI_API_KEY?.trim();
+  const studyAiModel = settings.DIARY_OPENAI_MODEL?.trim() || "gpt-4.1-mini";
+  let studyAiDay = "";
+  let studyAiRequests = 0;
   const callback = new URL(callbackPath, cfg.publicOrigin).href;
   const pending = new Map();
   const apkLaunches = new Map();
@@ -721,6 +725,62 @@ export function createDiaryServer(settings) {
 
       const apkId = apkSessionId(req);
       const id = apkId || cookieValue(req, SESSION_COOKIE);
+      if (pathname === "/api/diary/study-chat" && method === "POST") {
+        const session = getSession(req, id, Boolean(apkId));
+        if (!session) return json(res, 401, { error: "Войди через ММИС." });
+        if (!isAdmin(session) || req.headers.origin !== cfg.publicOrigin)
+          return json(res, 403, { error: "Нет доступа к ИИ." });
+        if (!studyAiKey) return json(res, 503, { error: "ИИ пока не подключён." });
+        let messages;
+        try {
+          ({ messages } = JSON.parse(await boundedRequest(req, 24 * 1024)));
+        } catch {
+          return json(res, 400, { error: "Не удалось прочитать сообщение." });
+        }
+        if (!Array.isArray(messages) || ![1, 3, 5].includes(messages.length) ||
+            messages.some((message, index) => !message || message.role !== (index % 2 ? "assistant" : "user") ||
+              typeof message.content !== "string" || !message.content.trim() || message.content.length > 900))
+          return json(res, 400, { error: "Проверь длину и формат сообщения." });
+        const day = new Date().toISOString().slice(0, 10);
+        if (day !== studyAiDay) {
+          studyAiDay = day;
+          studyAiRequests = 0;
+        }
+        if (studyAiRequests >= 30)
+          return json(res, 429, { error: "Достигнут дневной лимит ИИ." });
+        studyAiRequests++;
+        const controller = new AbortController();
+        res.once("close", () => controller.abort());
+        try {
+          const response = await fetch("https://api.openai.com/v1/responses", {
+            method: "POST",
+            headers: { Authorization: "Bearer " + studyAiKey, "Content-Type": "application/json" },
+            redirect: "error",
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(22_000)]),
+            body: JSON.stringify({
+              model: studyAiModel,
+              store: false,
+              max_output_tokens: 400,
+              instructions: "Ты учебный помощник Diary. Отвечай кратко и понятно на языке ученика. У тебя нет доступа к его аккаунту, расписанию и оценкам. Для точных расчётов по журналу направляй в калькулятор Diary.",
+              input: messages.map(({ role, content }) => ({ role, content })),
+            }),
+          });
+          if (!response.ok) {
+            await response.body?.cancel();
+            return json(res, response.status === 429 ? 429 : 502, { error: "ИИ сейчас недоступен. Попробуй позже." });
+          }
+          const output = JSON.parse((await boundedBody(response, 64 * 1024)).toString("utf8")).output;
+          const answer = output?.filter(({ type }) => type === "message")
+            .flatMap(({ content }) => content)
+            .filter(({ type }) => type === "output_text" || type === "refusal")
+            .map(({ text, refusal }) => text || refusal).join("\n").trim();
+          if (!answer) return json(res, 502, { error: "ИИ не вернул ответ." });
+          return json(res, 200, { answer });
+        } catch {
+          if (!controller.signal.aborted) return json(res, 502, { error: "Не удалось получить ответ от ИИ." });
+          return;
+        }
+      }
       if (pathname === "/admin" && (method === "GET" || method === "HEAD")) {
         const session = getSession(req, id, Boolean(apkId));
         if (!isAdmin(session)) return adminEntryPage(res, session ? 403 : 200, session
@@ -755,7 +815,7 @@ export function createDiaryServer(settings) {
             profileAverage: session.provider.mode === "password",
             schedule: session.provider.mode === "password",
             journal: session.provider.mode === "password",
-            ...(isAdmin(session) ? { admin: true } : {}),
+            ...(isAdmin(session) ? { admin: true, studyAi: Boolean(studyAiKey) } : {}),
           });
         const providers = [...cfg.providers.values()].map(
           ({ id: providerId, name }) => ({ id: providerId, name }),
@@ -908,8 +968,8 @@ export function createDiaryServer(settings) {
             );
           if (pathname === "/admin") body = body
             .replace("<head>", '<head><meta name="diary-entry" content="admin">')
-            .replace('src="./app.js"', 'src="/app.js?v=1.1.22"')
-            .replace('href="./style.css"', 'href="/style.css?v=1.1.22"');
+            .replace('src="./app.js"', 'src="/app.js?v=1.1.23"')
+            .replace('href="./style.css"', 'href="/style.css?v=1.1.23"');
         } else {
           res.setHeader("Cache-Control", "no-cache");
         }
