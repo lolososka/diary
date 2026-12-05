@@ -25,6 +25,7 @@ const normalizedLogin = (value) => typeof value === "string" ? value.trim().toLo
 const callbackPath = "/auth/mmis/callback";
 const apkStart = "/auth/mmis/apk/start";
 const apkReturn = "io.github.lolososka.diary://mmis/return";
+const adminLoginPath = "/auth/mmis/start?provider=eatk&reauth=1&next=admin";
 const keyPattern = /^[a-f0-9]{64}$/;
 const site = new URL("../docs/", import.meta.url);
 const files = new Map([
@@ -195,6 +196,16 @@ function htmlEscape(value) {
   return String(value).replace(/[&<>"']/g, (char) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char],
   );
+}
+
+function adminEntryPage(res, status, message, headOnly = false) {
+  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+  return reply(res, status, headOnly ? "" : `<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Админ-панель Diary</title><link rel="stylesheet" href="/style.css">
+<main class="app"><h1>Админ-панель Diary</h1><p>${htmlEscape(message)}</p>
+<div class="actions"><a class="primary web-login" href="${htmlEscape(adminLoginPath)}">Войти в ММИС для панели</a>
+<a class="secondary web-login" href="/">Открыть Diary</a></div></main></html>`, "text/html; charset=utf-8");
 }
 
 function passwordPage(res, state, provider, notice = "", otp = false) {
@@ -515,6 +526,7 @@ export function createDiaryServer(settings) {
           state,
           provider,
           apkChallenge: apk?.challenge,
+          returnToAdmin: !apk && provider.id === "eatk" && searchParams.get("next") === "admin",
           attempts: 0,
           expiresAt: Date.now() + STATE_TTL * 1000,
         });
@@ -615,7 +627,7 @@ export function createDiaryServer(settings) {
         const seconds = Math.max(0, Math.ceil((session.expiresAt - Date.now()) / 1000));
         res.setHeader("Set-Cookie", [cookie(STATE_COOKIE, "", 0), cookie(SESSION_COOKIE, sessionId, seconds),
           ...(persistent || clearRemembered())]);
-        return redirect(res, "/");
+        return redirect(res, record.returnToAdmin ? "/admin" : "/");
       }
 
       if (pathname === callbackPath && method === "GET") {
@@ -709,6 +721,12 @@ export function createDiaryServer(settings) {
 
       const apkId = apkSessionId(req);
       const id = apkId || cookieValue(req, SESSION_COOKIE);
+      if (pathname === "/admin" && (method === "GET" || method === "HEAD")) {
+        const session = getSession(req, id, Boolean(apkId));
+        if (!isAdmin(session)) return adminEntryPage(res, session ? 403 : 200, session
+          ? "Этот сеанс не получил доступ к панели. Войди через ММИС под аккаунтом владельца."
+          : "Для панели войди через ММИС под аккаунтом владельца.", method === "HEAD");
+      }
       const event = monitored.get(pathname);
       if (event && method === "GET" && getSession(req, id, Boolean(apkId))) {
         const start = performance.now();
@@ -860,7 +878,7 @@ export function createDiaryServer(settings) {
         return reply(res, 200, body, "text/csv; charset=utf-8");
       }
 
-      const file = pathname === "/" ? "/index.html" : pathname;
+      const file = pathname === "/" || pathname === "/admin" ? "/index.html" : pathname;
       if ((method === "GET" || method === "HEAD") && files.has(file)) {
         let body = await readFile(new URL(file.slice(1), site));
         if (file === "/index.html") {
@@ -870,6 +888,10 @@ export function createDiaryServer(settings) {
               "<head>",
               '<head><meta name="diary-mmis-account" content="hosted">',
             );
+          if (pathname === "/admin") body = body
+            .replace("<head>", '<head><meta name="diary-entry" content="admin">')
+            .replace('src="./app.js"', 'src="/app.js?v=1.1.21"')
+            .replace('href="./style.css"', 'href="/style.css?v=1.1.21"');
         } else {
           res.setHeader("Cache-Control", "no-cache");
         }

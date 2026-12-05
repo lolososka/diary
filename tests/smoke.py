@@ -132,17 +132,8 @@ class Smoke(unittest.TestCase):
             page.set_viewport_size({"width": width, "height": 850})
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         page.evaluate("navigator.serviceWorker.ready")
-        self.assertTrue(page.evaluate("""async () => {
-            const worker = navigator.serviceWorker;
-            if (worker.controller) return true;
-            return await new Promise((resolve) => {
-                const timer = setTimeout(() => resolve(false), 5000);
-                worker.addEventListener("controllerchange", () => {
-                    clearTimeout(timer);
-                    resolve(Boolean(worker.controller));
-                }, {once: true});
-            });
-        }"""))
+        page.reload()
+        self.assertTrue(page.evaluate("Boolean(navigator.serviceWorker.controller)"))
         self.context.set_offline(True)
         page.reload()
         expect(page.locator(".lesson")).to_have_count(5)
@@ -438,6 +429,14 @@ class Smoke(unittest.TestCase):
         expect(dialog.get_by_text("Активные аккаунты")).to_be_visible()
         expect(dialog.get_by_text("502")).to_be_visible()
         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        def inject_admin_page(route):
+            original = route.fetch(url=self.origin + "/docs/")
+            body = original.text().replace("<head>", '<head><meta name="diary-mmis-account" content="hosted">'
+                                                        '<meta name="diary-entry" content="admin">')
+            route.fulfill(response=original, body=body)
+        page.route(self.origin + "/docs/admin", inject_admin_page)
+        page.goto(self.origin + "/docs/admin")
+        expect(dialog.get_by_text("Активные аккаунты")).to_be_visible()
 
     def test_account_ui_keeps_imports_with_the_signed_in_student(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
