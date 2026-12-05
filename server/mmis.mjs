@@ -22,6 +22,7 @@ const files = new Map([
   ["/app.js", "text/javascript; charset=utf-8"],
   ["/sync.js", "text/javascript; charset=utf-8"],
   ["/grades.js", "text/javascript; charset=utf-8"],
+  ["/schedule.js", "text/javascript; charset=utf-8"],
   ["/style.css", "text/css; charset=utf-8"],
   ["/sw.js", "text/javascript; charset=utf-8"],
   ["/manifest.webmanifest", "application/manifest+json"],

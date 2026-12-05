@@ -924,6 +924,22 @@ textarea {
 .light .week .day.short { color: #365b89; background: #88aade37; }
 .light .week .day.off { color: #366648; background: #83b89439; }
 .light .week .day.four { color: #766020; background: #eed67b45; }
+.week .day.control-day { color: var(--red); background: #c85c642e; }
+.week .day.control-day small { color: inherit; }
+.week .day.control-day.active { background: #c85c6421; }
+.control-label { color: var(--red); }
+.lesson.control-lesson { border-color: #c85c6469; }
+.control-event {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  border: 1px solid #c85c6469;
+  border-radius: 14px;
+  background: #c85c6421;
+}
+.control-event > span { color: var(--red); font-size: 13px; font-weight: 700; }
+.control-event > small { color: var(--muted); }
 
 .light [data-view="schedule"] .week-panel .week {
   --lens-tint: #ffffffa9;
@@ -1203,6 +1219,9 @@ button.profile-grade { text-align: left; }
 }
 .study-summary small, .study-forecast-results small { color: var(--muted); }
 .study-summary strong { display: block; font-size: 30px; line-height: 1.15; }
+.study-term { display: grid; gap: 5px; padding: 10px 12px; margin: 8px 0; border-radius: 14px; font-size: 13px; }
+.study-term > div { display: flex; gap: 6px 12px; flex-wrap: wrap; justify-content: space-between; }
+.study-term small { color: var(--muted); margin-top: -3px; }
 .study-forecast .bar { gap: 8px; }
 .study-forecast h3 { font-size: 14px; margin: 0; }
 .study-forecast select { width: auto; margin: 0; }
