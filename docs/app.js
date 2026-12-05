@@ -6,7 +6,7 @@ const MMIS_ANDROID =
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.20";
+const VERSION = "1.1.21";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -772,6 +772,7 @@ function renderSettings() {
     <h2 class="section">Данные MMIS</h2>
     ${hasMmisAccount ? action("users", "Аккаунт MMIS", "mmisAccount") :
       browserApp ? link(MMIS_WEB_LOGIN, "Аккаунт ММИС") : ""}
+    ${directMmis ? link(new URL("admin", MMIS_WEB_LOGIN).href, "Панель владельца в браузере") : ""}
     ${androidBrowser ? `<a class="setting setting-action" href="${apkDownload}">${icon("down")}<span>Скачать APK для Android</span>${icon("external")}</a>` :
       browserApp && !standalone() ? action("plus", "Добавить на экран домой", "installWeb") : ""}
     ${action("book", "Открыть приложение ММИС", "openMmis")}

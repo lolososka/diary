@@ -364,10 +364,15 @@ class Smoke(unittest.TestCase):
     def test_native_settings_can_request_an_update(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
         self.addCleanup(context.close)
-        context.add_init_script("window.DiaryAndroid = { checkForUpdates() { window.updateRequested = true; } };")
+        context.add_init_script("""window.DiaryAndroid = {
+            signInMmis() {}, checkForUpdates() { window.updateRequested = true; }
+        };""")
         page = context.new_page()
+        page.route("**/api/mmis/session", lambda route: route.fulfill(json={"connected": True, "scope": "a" * 64}))
         page.goto(self.origin + "/docs/")
         page.get_by_role("button", name="Настройки", exact=True).click()
+        expect(page.get_by_role("link", name="Панель владельца в браузере")).to_have_attribute(
+            "href", "https://diary-mmis.onrender.com/admin")
         page.get_by_role("button", name="Проверить обновления", exact=True).click()
         self.assertTrue(page.evaluate("window.updateRequested"))
 
