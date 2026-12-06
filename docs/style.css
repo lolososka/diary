@@ -877,6 +877,45 @@ textarea {
   font-size: 13px;
 }
 
+.calendar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.calendar-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.calendar-share svg {
+  width: 15px;
+  height: 15px;
+}
+
+.week-text-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 10px 0;
+  font-size: 14px;
+}
+
+.week-text {
+  min-height: 220px;
+  height: min(46dvh, 420px);
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  resize: none;
+}
+
+.week-text-status:empty {
+  display: none;
+}
+
 .calendar-today:hover, .week-heading button:hover {
   background: var(--grade);
   color: var(--fg);
