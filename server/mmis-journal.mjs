@@ -21,7 +21,8 @@ function ownJournal(data, studentId, today) {
   const values = new Map();
   for (const value of journalVal) {
     const label = field(value?.value, 40);
-    const absence = absenceCodes.get(label.toUpperCase()) || (value?.isPass ? "other" : "");
+    const absence = absenceCodes.get(label.toUpperCase()) ||
+      (value?.isPass || value?.isValidPass === true ? "other" : "");
     if (!value?.isMark && !value?.isPass && !absence) continue;
     values.set(String(value.id), { label, absence, attendance: Boolean(absence),
       number: Number(value.numberValue) || (/^[2-5]$/.test(label) ? Number(label) : null) });

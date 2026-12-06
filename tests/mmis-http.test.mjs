@@ -101,16 +101,18 @@ before(async () => {
       return json({ state: 1, data: {
         journalInfo: { dis: "Физика", type: "Практика", teacherName: "Иванова" },
         journalVal: [{ id: 5, value: "5", numberValue: 5, isMark: true }, { id: 8, value: "Д" },
-          { id: 9, value: "СО" }, { id: 10, value: "Н", isPass: true }, { id: 11, value: "ОК" }],
+          { id: 9, value: "СО" }, { id: 10, value: "Н", isPass: true }, { id: 11, value: "ОК" },
+          { id: 12, value: "Б", isValidPass: true }],
         journalDates: [
           { dateID: 2, date: "2026-11-10" }, { dateID: 3, date: "2026-11-11" },
           { dateID: 4, date: "2026-11-11" }, { dateID: 5, date: "2026-11-12" },
           { dateID: 6, date: "2099-12-01" }, { dateID: 4, date: "2026-11-11" },
           { dateID: 7, date: "2026-11-12", virtual: true }, { dateID: 8, date: "2026-11-12" },
           { dateID: 9, date: "2026-11-12" },
+          { dateID: 10, date: "2026-11-12" },
         ],
         journalData: [{ id: 99, 2: 9, 3: 5, 5: 9, name: "Чужая запись" },
-          { id: 42, 2: 5, 3: 8, 5: 10, 6: 5, 7: 9, 8: 11, 9: 9 }],
+          { id: 42, 2: 5, 3: 8, 5: 10, 6: 5, 7: 9, 8: 11, 9: 9, 10: 12 }],
       } });
     }
     throw new Error("Unexpected upstream request: " + address);
@@ -204,11 +206,11 @@ test("student login returns only the account's normalized gradebook and schedule
   assert.equal(gradeJournal.complete, false);
   assert.equal(gradeJournal.attendanceVersion, 2);
   assert.deepEqual(gradeJournal.marks.map(({ label, value }) => [label, value]),
-    [["5", 5], ["Д", null], ["Н", null], ["ОК", null], ["СО", null]]);
+    [["5", 5], ["Д", null], ["Н", null], ["ОК", null], ["СО", null], ["Б", null]]);
   assert.deepEqual(gradeJournal.attendanceDays, {
     "2026-11-10": { total: 1 },
     "2026-11-11": { total: 2, duty: 1 },
-    "2026-11-12": { total: 3, other: 1, ok: 1, so: 1 },
+    "2026-11-12": { total: 4, other: 2, ok: 1, so: 1 },
   });
 });
 

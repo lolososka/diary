@@ -567,10 +567,11 @@ async function openFoundSchedule(item) {
   }
 }
 
-function attendanceStats(journal) {
+function attendanceStats(journal, period) {
   if (!journal?.attendanceDays) return null;
-  if (attendanceCache.has(journal)) return attendanceCache.get(journal);
+  if (!period && attendanceCache.has(journal)) return attendanceCache.get(journal);
   const days = Object.entries({ ...journal.priorAttendanceDays, ...journal.attendanceDays })
+    .filter(([date]) => !period || (date >= period.from && date <= period.to))
     .sort(([a], [b]) => a.localeCompare(b));
   let total = 0, missed = 0, duties = 0, streak = 0;
   const breakdown = { duty: 0, ok: 0, so: 0, other: 0 };
@@ -593,12 +594,36 @@ function attendanceStats(journal) {
     }
   }
   const stats = days.length ? { total, missed, duties, streak, paused, breakdown } : null;
-  attendanceCache.set(journal, stats);
+  if (!period) attendanceCache.set(journal, stats);
   return stats;
 }
 
 const numberText = (value, digits = 1) =>
   value.toLocaleString("ru-RU", { maximumFractionDigits: digits });
+
+function profileSemesterStats(journal) {
+  if (!journal) return "";
+  const now = today();
+  const period = semesterPeriod(schoolDate.format(now));
+  const startYear = Number(period.from.slice(0, 4)) - (period.semester === 2 ? 1 : 0);
+  const grades = classGradeTotals(journal.marks.filter(({ date }) => date >= period.from && date <= period.to));
+  const attendance = attendanceStats(journal, period);
+  const open = main.querySelector(".profile-semester")?.open;
+  const absences = attendance?.total
+    ? `${attendance.missed} из ${attendance.total} ч · ${numberText(100 * attendance.missed / attendance.total)}%`
+    : "—";
+  const coverage = journal.complete ? "" : journal.loaded !== null && journal.total !== null
+    ? `Журналов загружено · ${journal.loaded} из ${journal.total}` : "Неполные данные";
+  return `<details class="profile-semester glass"${open ? " open" : ""}>
+    <summary>${period.semester}-й семестр · ${startYear}–${startYear + 1}</summary>
+    <dl>
+      <div><dt>Средний за занятия</dt><dd>${grades.count ? subjectAverage.format(grades.average) : "—"}</dd></div>
+      <div><dt>Оценок</dt><dd>${grades.count}</dd></div>
+      <div><dt>Пропуски</dt><dd>${absences}</dd></div>
+    </dl>
+    ${coverage ? `<small class="muted">${coverage}</small>` : ""}
+  </details>`;
+}
 
 function renderProfile() {
   const session = currentMmisSession;
@@ -636,12 +661,13 @@ function renderProfile() {
         ? "ММИС пока не предоставил зачётку." : "Войди в ММИС, чтобы открыть зачётку.");
   main.innerHTML = `
     <dl class="profile-metrics">
-      ${metric("Средний балл", average === null ? "—" : numberText(average, 2),
+      ${metric("Средний за занятия", average === null ? "—" : numberText(average, 2),
         averageSource)}
       ${metric("Пропуски", stats?.total ? numberText(100 * stats.missed / stats.total) + "%" : "—", absenceNote)}
       ${metric("Наряды", stats?.total ? stats.duties : "—", "Дни с отметкой Д")}
     </dl>
     ${stats?.missed ? `<p class="note attendance-breakdown">Часы пропусков · Д ${stats.breakdown.duty} · ОК ${stats.breakdown.ok} · СО ${stats.breakdown.so}${stats.breakdown.other ? ` · другие ${stats.breakdown.other}` : ""}</p>` : ""}
+    ${profileSemesterStats(attendance)}
     <button class="secondary study-entry" type="button" data-action="studyChat" aria-haspopup="dialog">${icon("book")} Помощник Diary</button>
     <section class="profile-grades" aria-labelledby="profile-grades-title">
       <div class="bar"><h2 id="profile-grades-title">${marksTitle}</h2>

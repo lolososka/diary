@@ -1172,6 +1172,12 @@ html::-webkit-scrollbar, body::-webkit-scrollbar,
 }
 .profile-metric:first-child dd { font-size: 36px; }
 .metric-note { display: block; margin-top: 4px; font-size: 10px; font-weight: 550; }
+.profile-semester { margin-top: 10px; padding: 10px 12px; border-radius: 14px; font-size: 13px; }
+.profile-semester summary { cursor: pointer; font-weight: 650; }
+.profile-semester dl { display: grid; gap: 5px; margin: 8px 0 0; }
+.profile-semester dl div { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; }
+.profile-semester dd { margin: 0; font-variant-numeric: tabular-nums; }
+.profile-semester > small { display: block; margin-top: 6px; }
 .profile-grades { margin-top: 20px; }
 .profile-grades .bar { margin-bottom: 8px; }
 
