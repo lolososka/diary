@@ -19,3 +19,15 @@ test("every module the page loads is packaged and served by the Android app", ()
   }
   assert.ok(modules.has("grade-report.js") && modules.has("schedule.js"));
 });
+
+// Android 14 refuses a job with a network constraint, and so crashes the app, without this permission.
+test("the app declares every permission its background checks need", () => {
+  const manifest = read("../android/AndroidManifest.xml");
+  const permissions = new Set([...manifest.matchAll(/uses-permission android:name="android\.permission\.(\w+)"/gu)]
+    .map(([, name]) => name));
+  const notifier = read("../android/src/io/github/lolososka/diary/GradeNotifier.java");
+  if (/setRequiredNetworkType/u.test(notifier)) assert.ok(permissions.has("ACCESS_NETWORK_STATE"));
+  if (/setPersisted\(true\)/u.test(notifier)) assert.ok(permissions.has("RECEIVE_BOOT_COMPLETED"));
+  if (/POST_NOTIFICATIONS/u.test(notifier)) assert.ok(permissions.has("POST_NOTIFICATIONS"));
+  assert.match(notifier, /catch \(RuntimeException error\)[^}]*Checks refused/su);
+});

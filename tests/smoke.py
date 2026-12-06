@@ -704,7 +704,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(visit["url"], "https://stats.test/v")
         body = visit["body"]
         self.assertRegex(body.pop("device"), r"^[0-9a-f-]{36}$")
-        self.assertEqual(body, {"platform": "web", "version": "1.1.28", "name": "Иванов Иван Иванович", "group": "ИС-21"})
+        self.assertEqual(body, {"platform": "web", "version": "1.1.29", "name": "Иванов Иван Иванович", "group": "ИС-21"})
         device = page.evaluate("JSON.parse(localStorage.getItem('diary.stats.v1')).device")
         # Coming back within five minutes does not report another visit; the device id stays.
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")

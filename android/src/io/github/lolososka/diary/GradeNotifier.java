@@ -82,7 +82,12 @@ final class GradeNotifier {
             .setRequiresBatteryNotLow(true)
             .setPersisted(true)
             .build();
-        if (jobs.schedule(job) != JobScheduler.RESULT_SUCCESS) Log.w(TAG, "Could not schedule checks");
+        // Notifications are extra: a refused job must never stop Diary from opening.
+        try {
+            if (jobs.schedule(job) != JobScheduler.RESULT_SUCCESS) Log.w(TAG, "Could not schedule checks");
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Checks refused: " + error.getClass().getSimpleName());
+        }
     }
 
     /** Stops the checks; signing out also forgets what the account has already seen. */

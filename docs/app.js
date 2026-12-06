@@ -11,7 +11,7 @@ const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
 const STATS_ORIGIN = "https://diary-stats.spiny-giganotosaurus.workers.dev";
-const VERSION = "1.1.28";
+const VERSION = "1.1.29";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
