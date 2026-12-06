@@ -365,7 +365,7 @@ final class MmisAccount {
         Map<Integer, JSONObject> values = new HashMap<>();
         for (int i = 0; i < definitions.length(); i++) {
             JSONObject value = definitions.getJSONObject(i);
-            if (value.optBoolean("isMark") || value.optBoolean("isPass")
+            if (value.optBoolean("isMark") || value.optBoolean("isPass") || value.optBoolean("isValidPass")
                     || !absenceCode(field(value, "value", 40)).isEmpty())
                 values.put(value.getInt("id"), value);
         }
@@ -387,7 +387,8 @@ final class MmisAccount {
             String date = lessonDate.toString();
             JSONObject value = values.get(own.optInt(dateId, 0));
             String code = value == null ? "" : absenceCode(field(value, "value", 40));
-            if (code.isEmpty() && value != null && value.optBoolean("isPass")) code = "other";
+            if (code.isEmpty() && value != null && (value.optBoolean("isPass") || value.optBoolean("isValidPass")))
+                code = "other";
             // Actual journal columns can have a blank grade cell. Virtual schedule
             // columns are separate in MMIS and are not part of journalDates.
             if (lessonDate.isBefore(today) || item.optBoolean("confirmedTeacher") || value != null) {

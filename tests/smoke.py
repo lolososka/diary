@@ -458,6 +458,31 @@ class Smoke(unittest.TestCase):
         details.get_by_label("Источник оценок").select_option(label="Импортированные оценки")
         expect(details.locator(".study-summary strong")).to_have_text("3,00")
 
+    def test_profile_semester_compares_the_same_period_for_grades_and_absences(self):
+        page = self.page
+        marks = [{"date": "2026-11-16", "subject": "Физика", "label": str(value),
+                  "teacher": "", "kind": "", "value": value}
+                 for value in [5] * 19 + [4] * 20 + [3] * 8]
+        marks += [
+            {"date": "2026-11-17", "subject": "Физика", "label": "5", "teacher": "", "kind": "Экзамен", "value": 5},
+            {"date": "2026-06-02", "subject": "Математика", "label": "2", "teacher": "", "kind": "", "value": 2},
+        ]
+        data = {"groups": [{"id": "local", "name": "Моя группа"}], "group": "local", "days": {},
+                "mmisJournal": {"at": "2026-12-03T11:00:00Z", "complete": False, "loaded": 9, "total": 13,
+                                "marks": marks, "attendanceDays": {
+                                    "2026-11-16": {"total": 100, "duty": 15, "ok": 30, "so": 20},
+                                    "2026-06-02": {"total": 10, "so": 5},
+                                }}}
+        page.evaluate('(data) => localStorage.setItem("diary.v1", JSON.stringify(data))', data)
+        page.reload()
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        expect(page.locator(".profile-metrics dd").first).to_have_text("4,19")
+        expect(page.locator(".profile-metrics dd").nth(1)).to_have_text("63,6%")
+        panel = page.locator(".profile-semester")
+        panel.get_by_text("1-й семестр · 2026–2027").click()
+        expect(panel.locator("dd")).to_have_text(["4,23", "47", "65 из 100 ч · 65%"])
+        expect(panel.get_by_text("Журналов загружено · 9 из 13")).to_be_visible()
+
     def test_flame_has_a_tier_for_300_days(self):
         page = self.page
         current = date(2026, 12, 3)
