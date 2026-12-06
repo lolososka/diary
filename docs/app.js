@@ -3,7 +3,7 @@ import { normalizeGradeAverage, normalizeGrades } from "./grades.js";
 import {
   archiveSummary, expectedGrade, gradeReport, gradeStats, marksNeeded, nextGradeTarget, subjectKey, validArchiveRecord,
 } from "./grade-report.js";
-import { controlLabels, scheduledControl, semesterPeriod } from "./schedule.js";
+import { controlLabels, scheduledControl, semesterPeriod, weekText } from "./schedule.js";
 import { collegeGroups } from "./college-groups.js";
 const MMIS_ANDROID =
   "https://play.google.com/store/apps/details?id=mmis.mobile";
@@ -11,7 +11,7 @@ const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
 const STATS_ORIGIN = "https://diary-stats.spiny-giganotosaurus.workers.dev";
-const VERSION = "1.1.27";
+const VERSION = "1.1.28";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -336,7 +336,8 @@ function renderSchedule(keepWeek = false) {
     <div class="bar ${isHome ? "" : "calendar-toolbar"}">
     <button class="groupbtn" data-action="search">${icon("search")}<span>${esc(browsing ? browsing.name : group().name)}</span>${icon("down")}</button>
     ${isHome ? '<button class="secondary compact" data-action="schedule">Вся неделя</button>'
-      : '<button class="calendar-today" data-action="today">Сегодня</button>'}</div>`;
+      : `<div class="calendar-actions"><button class="calendar-today calendar-share" data-action="weekText" aria-label="Расписание недели текстом">${icon("send")}<span>Текстом</span></button>
+        <button class="calendar-today" data-action="today">Сегодня</button></div>`}</div>`;
   if (isHome)
     html += `<div class="date-summary"><strong>${esc(fmt(date, { day: "numeric", month: "long" }))}</strong><span>${esc(cap(fmt(date, { weekday: "long" })))}${group().id === mmisGroupId && dayState(date).count !== null ? " · " + dayState(date).label : ""}</span></div>`;
   else {
@@ -1098,6 +1099,66 @@ function showFlameMessage() {
     ], { duration: 760, easing: "ease-out" });
   }
 }
+const notificationBridge = () => typeof globalThis.DiaryAndroid?.notificationState === "function" ? globalThis.DiaryAndroid : null;
+let notificationToggleAsked = false;
+
+function notificationSettings() {
+  const android = notificationBridge();
+  if (!android) return "";
+  const state = android.notificationState();
+  const signedIn = currentMmisSession?.connected && !currentMmisSession.expired;
+  const hint = !signedIn ? "Заработают после входа в ММИС." :
+    state === "permission" ? "Нажми на переключатель и разреши уведомления." :
+    state === "blocked" ? "Уведомления Diary выключены в настройках телефона." :
+    state === "on" ? "Diary проверяет ММИС примерно раз в 2 часа с 7:00 до 22:00." : "";
+  return `<h2 class="section">Уведомления</h2>
+    <div class="setting">${icon("book")}<span>Новые оценки и замены</span><button class="switch" role="switch" aria-label="Новые оценки и замены" aria-checked="${state === "on"}" data-action="notifications"></button></div>
+    ${hint ? `<p class="note">${hint}</p>` : ""}`;
+}
+
+function toggleNotifications(enabled) {
+  const android = notificationBridge();
+  if (!android) return;
+  notificationToggleAsked = true;
+  android.setNotifications(enabled);
+}
+
+// On Android 13+ notifications need the student's permission; it is asked once per account.
+function offerNotificationsOnce(session) {
+  const android = notificationBridge();
+  if (!android || !session?.connected || session.expired) return;
+  const key = "diary.notifications.offered";
+  const offered = () => {
+    try {
+      const seen = JSON.parse(localStorage.getItem(key) || "[]");
+      return Array.isArray(seen) && seen.includes(session.scope);
+    } catch {
+      return false;
+    }
+  };
+  const show = () => {
+    if (offered() || currentMmisSession?.scope !== session.scope) return true;
+    if (android.notificationState() !== "permission") return true;
+    if (modal.open || !document.getElementById("diary-intro")?.hidden) return false;
+    try {
+      const seen = JSON.parse(localStorage.getItem(key) || "[]");
+      localStorage.setItem(key, JSON.stringify([...(Array.isArray(seen) ? seen : []), session.scope].slice(-10)));
+    } catch {
+      // Without storage the offer may come again next time.
+    }
+    showModal(`<h2>Уведомления</h2>
+      <p class="note">Diary напишет, когда в журнале появится новая оценка или изменится расписание на неделю.</p>
+      <div class="actions"><button type="button" class="secondary" data-action="close">Не сейчас</button>
+        <button type="button" class="primary" id="enable-notifications">Включить</button></div>`);
+    modal.querySelector("#enable-notifications").addEventListener("click", () => {
+      modal.close();
+      toggleNotifications(true);
+    });
+    return true;
+  };
+  if (!show()) modal.addEventListener("close", () => setTimeout(() => show() || offerNotificationsOnce(session), 300), { once: true });
+}
+
 function renderSettings() {
   const toggle = (id, ic, label) =>
     `<div class="setting">${icon(ic)}<span>${label}</span><button class="switch" role="switch" aria-label="${label}" aria-checked="${store[id]}" data-toggle="${id}"></button></div>`;
@@ -1113,6 +1174,7 @@ function renderSettings() {
     <h2 class="section">Расписание</h2>
     ${toggle("windows", "coffee", "Показывать окна")}
     ${action("users", "Моя группа", "groups", esc(group().name))}
+    ${notificationSettings()}
     <h2 class="section">Данные MMIS</h2>
     ${hasMmisAccount ? action("users", "Аккаунт MMIS", "mmisAccount") :
       browserApp ? link(MMIS_WEB_LOGIN, "Аккаунт ММИС") : ""}
@@ -1697,6 +1759,70 @@ async function refreshStudent(session) {
   saveStatsState({ ...statsState(), student: { scope: session.scope, name: name.slice(0, 120), group: group.slice(0, 40), at: new Date().toISOString() } });
 }
 
+async function copyText(text, field) {
+  const android = globalThis.DiaryAndroid;
+  if (typeof android?.copyText === "function") return android.copyText(text);
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    field.focus();
+    field.select();
+    try {
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    }
+  }
+}
+
+// Classmates keep asking for the week's timetable in a chat, so it can be copied as text.
+function weekTextDialog() {
+  const monday = mondayFor(date);
+  const browsing = tab === "schedule" && viewedSchedule;
+  const title = browsing ? browsing.name : group().name;
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const day = add(monday, index);
+    const lessons = dayLessons(day);
+    return { day: daykey(day), lessons, controls: lessons ? scheduleControls(daykey(day), lessons) : [] };
+  });
+  const android = globalThis.DiaryAndroid;
+  const canShare = typeof android?.shareText === "function" || (!android && typeof navigator.share === "function");
+  showModal(`${studyHeader("Неделя текстом")}
+    <p class="note">Скопируй и отправь в Telegram или другой чат.</p>
+    <div class="week-text-options">
+      <label class="study-ai-option"><input id="week-text-teachers" type="checkbox"> Преподаватели</label>
+      <label class="study-ai-option"><input id="week-text-link" type="checkbox" checked> Ссылка на Diary</label>
+    </div>
+    <textarea class="input week-text" id="week-text" readonly rows="12" aria-label="Расписание недели текстом"></textarea>
+    <p class="note week-text-status" id="week-text-status" role="status"></p>
+    <div class="actions">
+      <button type="button" class="primary" id="week-text-copy">Скопировать</button>
+      ${canShare ? '<button type="button" class="secondary" id="week-text-share">Отправить</button>' : ""}
+    </div>`);
+  const area = modal.querySelector("#week-text");
+  const status = modal.querySelector("#week-text-status");
+  const teachers = modal.querySelector("#week-text-teachers");
+  const link = modal.querySelector("#week-text-link");
+  const buttons = modal.querySelectorAll("#week-text-copy, #week-text-share");
+  const update = () => {
+    const text = weekText(title, days, { teachers: teachers.checked, link: link.checked ? MMIS_WEB_LOGIN : "" });
+    area.value = text || "На эту неделю расписания нет.";
+    status.textContent = "";
+    for (const button of buttons) button.disabled = !text;
+  };
+  teachers.addEventListener("change", update);
+  link.addEventListener("change", update);
+  update();
+  modal.querySelector("#week-text-copy").addEventListener("click", async () => {
+    status.textContent = await copyText(area.value, area) ? "Скопировано — вставь в чат." : "Не получилось скопировать. Выдели текст вручную.";
+  });
+  modal.querySelector("#week-text-share")?.addEventListener("click", () => {
+    if (typeof android?.shareText === "function") android.shareText(area.value);
+    else navigator.share({ text: area.value }).catch(() => {});
+  });
+}
+
 function rulesDialog() {
   showModal(`<h2>Правила Diary</h2>
     <p class="note">Diary — неофициальное приложение для студентов ЕАТК. Оно читает расписание и оценки из ММИС и ничего в ММИС не меняет.</p>
@@ -1725,6 +1851,7 @@ function showRulesOnce(session) {
 
 function visitWithSession(session) {
   showRulesOnce(session);
+  offerNotificationsOnce(session);
   if (!session?.connected || session.expired || !session.profileAverage) return reportVisit();
   pendingStudent ??= refreshStudent(session).catch(() => {}).finally(() => { pendingStudent = undefined; });
   pendingStudent.then(reportVisit);
@@ -3197,6 +3324,12 @@ document.addEventListener("click", (e) => {
     case "rules":
       rulesDialog();
       break;
+    case "weekText":
+      weekTextDialog();
+      break;
+    case "notifications":
+      toggleNotifications(notificationBridge()?.notificationState() !== "on");
+      break;
     case "webEntry":
       if (currentMmisSession?.connected) modal.close();
       else showHostedEntry();
@@ -3293,6 +3426,18 @@ if (globalThis.DiaryAndroid) {
     viewedSchedule = undefined;
     date = isDayKey(day) ? new Date(day + "T12:00:00") : today();
     navigate("schedule");
+  };
+  globalThis.diaryOpenProfile = () => {
+    if (modal.open && !entryDialogOpen()) modal.close();
+    navigate("profile");
+  };
+  globalThis.diaryNotificationsChanged = (state) => {
+    const asked = notificationToggleAsked;
+    notificationToggleAsked = false;
+    if (asked) notify(state === "on" ? "Уведомления включены" : state === "off" ? "Уведомления выключены" : "Уведомления не разрешены");
+    if (tab !== "settings") return;
+    renderSettings();
+    if (asked) document.querySelector('[data-action="notifications"]')?.focus();
   };
   globalThis.diaryMmisSignedIn = async () => {
     currentMmisSession = undefined;

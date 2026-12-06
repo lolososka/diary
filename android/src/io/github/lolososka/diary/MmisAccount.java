@@ -201,14 +201,19 @@ final class MmisAccount {
                             || id < -Integer.MAX_VALUE)
                         return response(502, null, null);
                     if (path.equals("/api/mmis/journal")) {
-                        JSONObject journal = journal(session, id, journalYear);
-                        return active == session ? response(200, journal, session.scope) : response(401, null, null);
+                        JSONObject journal = journal(session, id, journalYear, 0, 42_000);
+                        if (active != session) return response(401, null, null);
+                        // What the student sees in the app is not announced again later.
+                        if (journalYear == currentYear) GradeNotifier.journalLoaded(context, session.scope, journal, false, true);
+                        return response(200, journal, session.scope);
                     }
                     Reply schedule = request(RASP + "idStudent=" + (-id), null, session.token);
                     if (schedule.status != 200 || schedule.body.optInt("state") != 1)
                         return response(502, null, null);
                     JSONObject lessons = schedule(data(schedule.body));
-                    return active == session ? response(200, lessons, session.scope) : response(401, null, null);
+                    if (active != session) return response(401, null, null);
+                    GradeNotifier.scheduleLoaded(context, session.scope, lessons, false);
+                    return response(200, lessons, session.scope);
                 default:
                     return response(404, null, null);
             }
@@ -303,13 +308,56 @@ final class MmisAccount {
         return active == session ? response(200, lessons, session.scope) : response(401, null, null);
     }
 
-    private JSONObject journal(Session session, long id, int year) throws IOException, JSONException {
+    /** What a background check reads: the timetable and this semester's journal marks. */
+    static final class Snapshot {
+        final String scope;
+        final JSONObject schedule;
+        final JSONObject journal;
+
+        Snapshot(String scope, JSONObject schedule, JSONObject journal) {
+            this.scope = scope;
+            this.schedule = schedule;
+            this.journal = journal;
+        }
+    }
+
+    Snapshot background(int semester) {
+        try {
+            Session session = session();
+            if (session == null || session.token == null) return null;
+            Reply profile = request(LOGIN, null, session.token);
+            if (profile.status == 401 || profile.status == 403) {
+                clearSession(session, true);
+                return null;
+            }
+            JSONObject user = data(profile.body).optJSONObject("user");
+            long id = user == null ? 0 : user.optLong("userID");
+            if (profile.status != 200 || profile.body.optInt("state") != 1 || !validStudentId(id)) return null;
+            JSONObject lessons = null;
+            Reply schedule = request(RASP + "idStudent=" + (-id), null, session.token);
+            if (schedule.status == 200 && schedule.body.optInt("state") == 1) lessons = schedule(data(schedule.body));
+            JSONObject marks = null;
+            try {
+                marks = journal(session, id, schoolYearStart(LocalDate.now(SCHOOL_ZONE)), semester, 150_000);
+            } catch (IOException | JSONException error) {
+                Log.w("DiaryMmis", "Background journal unavailable: " + error.getClass().getSimpleName());
+            }
+            return active == session ? new Snapshot(session.scope, lessons, marks) : null;
+        } catch (IOException | JSONException | RuntimeException error) {
+            Log.w("DiaryMmis", "Background check failed: " + error.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private JSONObject journal(Session session, long id, int year, int semester, long budget)
+            throws IOException, JSONException {
         Set<Integer> ids = new LinkedHashSet<>();
         boolean complete = true;
         // The journal list is scoped to the logged-in user when teacher and group are unset.
         LocalDate today = LocalDate.now(SCHOOL_ZONE);
         for (int sem = 1; sem <= 2; sem++) {
             if (active != session) break;
+            if (semester != 0 && sem != semester) continue;
             Reply list = request(JOURNAL_LIST + "?prepID=null&groupID=null&typeJournal=1"
                 + "&year=" + year + "-" + (year + 1) + "&sem=" + sem, null, session.token);
             JSONArray entries = data(list.body).optJSONArray("returnList");
@@ -329,7 +377,7 @@ final class MmisAccount {
         JSONObject attendance = new JSONObject();
         int loaded = 0;
         int unavailable = 0;
-        long deadline = android.os.SystemClock.elapsedRealtime() + 42_000;
+        long deadline = android.os.SystemClock.elapsedRealtime() + budget;
         for (int journalId : ids) {
             if (active != session || android.os.SystemClock.elapsedRealtime() >= deadline) {
                 complete = false;
@@ -636,6 +684,7 @@ final class MmisAccount {
         active.studentId = studentId;
         restored = true;
         ScheduleWidget.accountChanged(context);
+        GradeNotifier.ensureScheduled(context);
     }
 
     private synchronized void clearSession(Session previous, boolean keepScope) throws IOException {
@@ -644,7 +693,10 @@ final class MmisAccount {
         if (!keepScope) edit.remove("scope");
         if (!edit.commit()) throw new IOException("Could not clear Diary session");
         active = keepScope ? new Session(previous.scope, null) : null;
-        if (!keepScope) ScheduleWidget.accountChanged(context);
+        if (!keepScope) {
+            ScheduleWidget.accountChanged(context);
+            GradeNotifier.cancel(context, true);
+        }
     }
 
     private static SecretKey key(boolean create) throws Exception {

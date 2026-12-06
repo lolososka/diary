@@ -4,7 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.appwidget.AppWidgetManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -46,6 +49,7 @@ public final class DiaryActivity extends Activity {
     private static final String MMIS = "http://82.194.246.66/Account/Login.aspx";
     private static final int PICK_FILE = 1;
     private static final int SAVE_FILE = 2;
+    private static final int NOTIFICATIONS = 3;
     private WebView web;
     private MmisAccount mmisAccount;
     private DiaryUpdates updates;
@@ -56,12 +60,14 @@ public final class DiaryActivity extends Activity {
     private int insetTop, insetBottom, insetLeft, insetRight;
     private boolean pageReady;
     private String widgetDay;
+    private boolean openProfile;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         mmisAccount = new MmisAccount(this);
         updates = new DiaryUpdates(this);
         readWidgetIntent(getIntent());
+        GradeNotifier.ensureScheduled(this);
         int background = Color.rgb(16, 16, 16);
         enableGlassSystemBars();
         web = new WebView(this);
@@ -90,6 +96,7 @@ public final class DiaryActivity extends Activity {
                     pageReady = true;
                     applyWebInsets();
                     openWidgetSchedule();
+                    openNotifiedProfile();
                 }
             }
 
@@ -194,8 +201,11 @@ public final class DiaryActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         updates.resume();
-        if (web != null && isStartPage(web.getUrl()))
+        if (web != null && isStartPage(web.getUrl())) {
             web.evaluateJavascript("globalThis.diaryMmisResume?.()", null);
+            // The switch may have been changed in the phone's settings meanwhile.
+            notificationsChanged();
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -204,6 +214,11 @@ public final class DiaryActivity extends Activity {
     }
 
     private boolean readWidgetIntent(Intent intent) {
+        if (GradeNotifier.OPEN_PROFILE.equals(intent.getAction())) {
+            openProfile = true;
+            openNotifiedProfile();
+            return false;
+        }
         if (!ScheduleWidget.OPEN.equals(intent.getAction())) return false;
         widgetDay = intent.getStringExtra(ScheduleWidget.DAY);
         if (widgetDay == null || !widgetDay.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) widgetDay = "";
@@ -215,6 +230,37 @@ public final class DiaryActivity extends Activity {
         String argument = JSONObject.quote(widgetDay);
         widgetDay = null;
         web.evaluateJavascript("globalThis.diaryOpenWidgetSchedule?.(" + argument + ")", null);
+    }
+
+    private void openNotifiedProfile() {
+        if (!pageReady || !openProfile || !isStartPage(web.getUrl())) return;
+        openProfile = false;
+        web.evaluateJavascript("globalThis.diaryOpenProfile?.()", null);
+    }
+
+    private void notificationsChanged() {
+        if (!isStartPage(web.getUrl()) || isDestroyed()) return;
+        web.evaluateJavascript("globalThis.diaryNotificationsChanged?.("
+            + JSONObject.quote(GradeNotifier.state(this)) + ")", null);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != NOTIFICATIONS) return;
+        boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+        GradeNotifier.setEnabled(this, granted);
+        if (!granted && Build.VERSION.SDK_INT >= 33 && !shouldShowRequestPermissionRationale(GradeNotifier.PERMISSION))
+            openNotificationSettings();
+        notificationsChanged();
+    }
+
+    private void openNotificationSettings() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        } catch (ActivityNotFoundException error) {
+            toast("Разреши уведомления Diary в настройках телефона");
+        }
     }
 
     @Override protected void onPause() {
@@ -370,6 +416,50 @@ public final class DiaryActivity extends Activity {
                 if (!manager.isRequestPinAppWidgetSupported() ||
                         !manager.requestPinAppWidget(ScheduleWidget.component(DiaryActivity.this), null, null))
                     toast("Удерживай главный экран → Виджеты → Расписание Diary");
+            });
+        }
+
+        @JavascriptInterface public boolean copyText(String text) {
+            if (text == null || text.length() > 20_000) return false;
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard == null) return false;
+            runOnUiThread(() -> clipboard.setPrimaryClip(ClipData.newPlainText("Расписание", text)));
+            return true;
+        }
+
+        @JavascriptInterface public void shareText(String text) {
+            if (text == null || text.length() > 20_000) return;
+            runOnUiThread(() -> {
+                if (isFinishing() || !isStartPage(web.getUrl())) return;
+                Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+                try {
+                    startActivity(Intent.createChooser(send, "Отправить расписание"));
+                } catch (ActivityNotFoundException error) {
+                    toast("Некуда отправить");
+                }
+            });
+        }
+
+        @JavascriptInterface public String notificationState() {
+            return GradeNotifier.state(DiaryActivity.this);
+        }
+
+        @JavascriptInterface public void setNotifications(boolean enabled) {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || !isStartPage(web.getUrl())) return;
+                if (!enabled) {
+                    GradeNotifier.setEnabled(DiaryActivity.this, false);
+                    notificationsChanged();
+                    return;
+                }
+                if (Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(GradeNotifier.PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[] { GradeNotifier.PERMISSION }, NOTIFICATIONS);
+                    return;
+                }
+                GradeNotifier.setEnabled(DiaryActivity.this, true);
+                if (!"on".equals(GradeNotifier.state(DiaryActivity.this))) openNotificationSettings();
+                notificationsChanged();
             });
         }
 

@@ -13,4 +13,5 @@
     <color name="widget_mint">#B7EDDA</color>
     <color name="widget_yellow">#F5D891</color>
     <color name="widget_badge">#31434A</color>
+    <color name="notification_accent">#2A78D6</color>
 </resources>
