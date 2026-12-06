@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { normalizeGradeAverage, normalizeGrades } from "../docs/grades.js";
 import { reportMmisReachability } from "./mmis-probe.mjs";
-import { fetchStudentJournal } from "./mmis-journal.mjs";
+import { fetchStudentJournal, journalYear } from "./mmis-journal.mjs";
 import {
   accessExpiresAt, browserSessionCodec, readCookie, REMEMBER_TTL, validFingerprint, validMmisToken,
 } from "./browser-session.mjs";
@@ -33,6 +33,8 @@ const files = new Map([
   ["/app.js", "text/javascript; charset=utf-8"],
   ["/sync.js", "text/javascript; charset=utf-8"],
   ["/grades.js", "text/javascript; charset=utf-8"],
+  ["/grade-report.js", "text/javascript; charset=utf-8"],
+  ["/schedule.js", "text/javascript; charset=utf-8"],
   ["/college-groups.js", "text/javascript; charset=utf-8"],
   ["/style.css", "text/css; charset=utf-8"],
   ["/sw.js", "text/javascript; charset=utf-8"],
@@ -316,26 +318,35 @@ function mmisSchedule(result) {
   const field = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
   let group = field(result.data.info?.group?.name, 40);
   const lessons = [];
+  const calendarEvents = [];
   for (const row of rows) {
-    if (!row || row.элементГрафика) continue;
+    if (!row) continue;
     group ||= field(row.группа, 40);
-    const date = field(row.дата, 10);
+    const date = field(row.дата, 10) || field(row.датаНачала, 10);
     const number = Number(row.номерЗанятия);
     const name = field(row.дисциплина, 100);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isInteger(number) || number < 1 || number > 12 || !name)
-      continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !name) continue;
     const timestamp = new Date(date + "T00:00:00.000Z");
     if (!Number.isFinite(+timestamp) || timestamp.toISOString().slice(0, 10) !== date) continue;
+    const topic = field(row.тема, 100);
+    const room = field(row.аудитория, 40);
+    const start = field(row.начало, 5) || field(row.датаНачала, 16).slice(11);
+    const end = field(row.конец, 5) || field(row.датаОкончания, 16).slice(11);
+    const semester = Number(row.код_Семестра);
+    const entry = { date, name, room, start, end, ...(topic ? { topic } : {}),
+      ...(semester === 1 || semester === 2 ? { semester } : {}) };
+    if (row.элементГрафика) {
+      calendarEvents.push(entry);
+      continue;
+    }
+    if (!Number.isInteger(number) || number < 1 || number > 12) continue;
     lessons.push({
-      date, number, name,
+      ...entry, number,
       teacher: field(row.фиоПреподавателя, 100) || field(row.преподаватель, 100),
-      room: field(row.аудитория, 40),
-      start: field(row.начало, 5),
-      end: field(row.конец, 5),
       replacement: row.замена === true,
     });
   }
-  return { group, lessons };
+  return { group, lessons, ...(calendarEvents.length ? { calendarEvents } : {}) };
 }
 
 async function fetchUpstream(address, accept, accessToken) {
@@ -815,6 +826,7 @@ export function createDiaryServer(settings) {
             profileAverage: session.provider.mode === "password",
             schedule: session.provider.mode === "password",
             journal: session.provider.mode === "password",
+            journalHistory: session.provider.mode === "password",
             ...(isAdmin(session) ? { admin: true, studyAi: Boolean(studyAiKey) } : {}),
           });
         const providers = [...cfg.providers.values()].map(
@@ -861,10 +873,15 @@ export function createDiaryServer(settings) {
         return reply(res, 204, "");
       }
 
-      if (pathname === "/api/mmis/journal" && method === "GET") {
+      const archive = /^\/api\/mmis\/journal\/(\d{4})$/.exec(pathname);
+      if ((pathname === "/api/mmis/journal" || archive) && method === "GET") {
         const session = getSession(req, id, Boolean(apkId));
         if (!session) return reply(res, 401, "Войди через ММИС.");
         if (session.provider.mode !== "password") return reply(res, 503, "Журнал не подключён.");
+        const currentYear = journalYear();
+        const year = archive ? Number(archive[1]) : currentYear;
+        if (archive && (year < currentYear - 4 || year >= currentYear))
+          return reply(res, 400, "Учебный год недоступен.");
         const isActive = () => sessions.get(id) === session && session.expiresAt > Date.now();
         const getJson = async (path) => {
           if (!isActive()) throw new Error("Session ended");
@@ -877,11 +894,13 @@ export function createDiaryServer(settings) {
           if (result?.state !== 1 || !result.data) throw new Error("MMIS journal not available");
           return result.data;
         };
-        session.journalPending ??= fetchStudentJournal(session.subjectId, getJson, isActive)
-          .finally(() => { delete session.journalPending; });
+        const requests = session.journalPending ??= new Map();
+        if (!requests.has(year))
+          requests.set(year, fetchStudentJournal(session.subjectId, getJson, isActive, year)
+            .finally(() => requests.delete(year)));
         let journal;
         try {
-          journal = await session.journalPending;
+          journal = await requests.get(year);
         } catch (error) {
           if (error.status !== 401) throw error;
           if (isActive()) {
@@ -968,8 +987,8 @@ export function createDiaryServer(settings) {
             );
           if (pathname === "/admin") body = body
             .replace("<head>", '<head><meta name="diary-entry" content="admin">')
-            .replace('src="./app.js"', 'src="/app.js?v=1.1.24"')
-            .replace('href="./style.css"', 'href="/style.css?v=1.1.24"');
+            .replace('src="./app.js"', 'src="/app.js?v=1.1.25"')
+            .replace('href="./style.css"', 'href="/style.css?v=1.1.25"');
         } else {
           res.setHeader("Cache-Control", "no-cache");
         }

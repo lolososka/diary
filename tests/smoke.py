@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, Thread
 import json
 import os
 from pathlib import Path
+import re
 import ssl
 import subprocess
 import tempfile
@@ -127,6 +128,7 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Вся неделя").click()
         expect(page.locator(".day.off")).to_have_count(2)
         expect(page.locator(".day.short")).to_have_count(2)
+        expect(page.locator(".weeklegend")).to_have_count(0)
         expect(page.locator(".lesson.free")).to_contain_text("Окно")
         for width in (320, 390, 1080):
             page.set_viewport_size({"width": width, "height": 850})
@@ -224,6 +226,32 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Предыдущая неделя").click()
         expect(page.locator('.week [data-date="2026-11-30"]')).to_have_attribute("aria-pressed", "true")
 
+    def test_swipe_and_arrow_keys_change_the_timetable_day(self):
+        page = self.page
+        page.get_by_role("button", name="Расписание", exact=True).click()
+        expect(page.locator('[data-date="2026-12-03"].active')).to_have_count(1)
+        content = page.locator(".schedule-content")
+
+        def swipe(start, end, dy=0):
+            for kind, x, y in (("pointerdown", start, 400), ("pointerup", end, 400 + dy)):
+                content.dispatch_event(kind, {"pointerType": "touch", "isPrimary": True, "pointerId": 7,
+                                              "clientX": x, "clientY": y, "bubbles": True})
+
+        swipe(320, 120)
+        expect(page.locator('[data-date="2026-12-04"].active')).to_have_count(1)
+        swipe(320, 290)
+        swipe(300, 160, dy=260)
+        expect(page.locator('[data-date="2026-12-04"].active')).to_have_count(1)
+        for _ in range(4):
+            swipe(120, 320)
+        expect(page.locator('[data-date="2026-11-30"].active')).to_have_count(1)
+        page.keyboard.press("ArrowLeft")
+        expect(page.locator('[data-date="2026-11-29"].active')).to_have_count(1)
+        expect(page.locator(".week-range")).to_contain_text("23 нояб.")
+        page.keyboard.press("ArrowRight")
+        page.keyboard.press("ArrowRight")
+        expect(page.locator('[data-date="2026-12-01"].active')).to_have_count(1)
+
     def test_android_requires_login_even_for_a_former_guest(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
         self.addCleanup(context.close)
@@ -258,6 +286,11 @@ class Smoke(unittest.TestCase):
         page = self.page
         self.settings()
         page.get_by_role("button", name="Импорт CSV").click()
+        format_help = page.locator("details.import-format")
+        expect(format_help.get_by_text("Даты в формате", exact=False)).to_be_hidden()
+        format_help.get_by_text("Формат CSV", exact=True).click()
+        expect(format_help.get_by_text("Даты в формате", exact=False)).to_be_visible()
+        format_help.get_by_text("Формат CSV", exact=True).click()
         page.locator("#csvFile").set_input_files({
             "name": "sample.csv", "mimeType": "text/csv", "buffer": CSV.encode()
         })
@@ -296,7 +329,7 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Получить данные").click()
         page.get_by_role("button", name="Синхронизировать", exact=True).click()
         expect(page.locator(".grade.red")).to_have_text("2")
-        expect(page.get_by_text("Источник · MMIS")).to_be_visible()
+        expect(page.get_by_text("Источник · MMIS")).to_have_count(0)
         page.reload()
         expect(page.locator(".teacher").first).to_have_text("Иванова Анна Александровна")
         expect(page.locator(".grade.blue")).to_have_text("—")
@@ -392,13 +425,117 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Восстановить из текста").click()
         page.locator("#confirmRestore").click()
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("4")
+        expect(page.locator(".average-value")).to_have_text("5,00")
         expect(page.locator(".profile-metric dd").nth(1)).to_contain_text("25%")
         expect(page.get_by_role("region", name="Зачётная книжка").locator(".grade")).to_have_text("4")
         page.locator("button.profile-grade").click()
         details = page.get_by_role("dialog")
         details.get_by_label("Источник оценок").select_option(label="Импортированные оценки")
         expect(details.locator(".study-summary strong")).to_have_text("3,00")
+
+    def test_profile_semester_compares_the_same_period_for_grades_and_absences(self):
+        page = self.page
+        marks = [{"date": "2026-11-16", "subject": "Физика", "label": str(value),
+                  "teacher": "", "kind": "", "value": value}
+                 for value in [5] * 19 + [4] * 20 + [3] * 8]
+        marks += [
+            {"date": "2026-11-17", "subject": "Физика", "label": "5", "teacher": "", "kind": "Экзамен", "value": 5},
+            {"date": "2026-06-02", "subject": "Математика", "label": "2", "teacher": "", "kind": "", "value": 2},
+        ]
+        data = {"groups": [{"id": "local", "name": "Моя группа"}], "group": "local", "days": {},
+                "mmisJournal": {"at": "2026-12-03T11:00:00Z", "complete": False, "loaded": 9, "total": 13,
+                                "marks": marks, "attendanceDays": {
+                                    "2026-11-16": {"total": 100, "duty": 15, "ok": 30, "so": 20},
+                                    "2026-06-02": {"total": 10, "so": 5},
+                                }}}
+        page.evaluate('(data) => localStorage.setItem("diary.v1", JSON.stringify(data))', data)
+        page.reload()
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        expect(page.get_by_role("button", name="Всё время")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator(".average-value")).to_have_text("4,19")
+        expect(page.locator(".profile-metrics dd").nth(1)).to_have_text("63,6%")
+        page.get_by_role("button", name="Семестр", exact=True).click()
+        expect(page.locator(".profile-period-caption")).to_have_text("1-й семестр · 2026–2027")
+        expect(page.locator(".average-value")).to_have_text("4,23")
+        expect(page.locator(".final-grade")).to_have_text("выходит «4»")
+        expect(page.locator(".profile-metrics dd").nth(1)).to_have_text("65%")
+        expect(page.locator(".profile-average .metric-note")).to_have_text("47 оценок · журналов 9 из 13")
+        expect(page.locator(".grade-legend li")).to_have_text(["5 · 19 40%", "4 · 20 43%", "3 · 8 17%", "2 · 0 0%"])
+        page.get_by_text("Как считается средний балл").click()
+        expect(page.locator(".average-explain")).to_contain_text("199 ÷ 47 = 4,234")
+        page.get_by_role("button", name="Год", exact=True).click()
+        expect(page.locator(".average-value")).to_have_text("4,23")
+        page.reload()
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        expect(page.get_by_role("button", name="Год", exact=True)).to_have_attribute("aria-pressed", "true")
+
+    def test_profile_subjects_show_averages_targets_and_filters(self):
+        page = self.page
+        mark = lambda day, subject, label, value=None, kind="": {
+            "date": day, "subject": subject, "label": label, "teacher": "", "kind": kind,
+            "value": value if value is not None else (int(label) if label.isdigit() else None)}
+        marks = [
+            *[mark("2026-11-10", "Математика", label) for label in ["4", "4", "3", "4", "4", "5", "4"]],
+            *[mark("2026-11-11", "Основы автоматики", "3") for _ in range(4)],
+            mark("2026-11-12", "Физика", "5/4"),
+            mark("2026-11-12", "Физика", "5"),
+            mark("2026-11-13", "Физика", "СО"),
+            mark("2026-11-14", "История", "ОК"),
+            mark("2026-11-15", "Математика", "5", kind="Экзамен"),
+        ]
+        data = {"groups": [{"id": "local", "name": "Моя группа"}], "group": "local", "days": {},
+                "mmisJournal": {"at": "2026-12-03T11:00:00Z", "complete": True, "marks": marks,
+                                "attendanceDays": {"2026-11-13": {"total": 2, "so": 1}}}}
+        page.evaluate('(data) => localStorage.setItem("diary.v1", JSON.stringify(data))', data)
+        page.reload()
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        expect(page.locator(".average-value")).to_have_text("3,86")
+        expect(page.locator(".profile-average .metric-note")).to_have_text("14 оценок · по предметам 3,89")
+        cards = page.locator(".subject-card")
+        expect(cards.locator(".subject-card-head strong")).to_have_text(
+            ["Основы автоматики", "Математика", "Физика", "История"])
+        expect(cards.locator(".subject-average")).to_have_text(["3,00", "4,00", "4,67", "—"])
+        automatics = cards.filter(has_text="Основы автоматики")
+        expect(automatics.locator(".subject-hint")).to_have_text("До «4» · +2 пятёрки или +4 четвёрки")
+        expect(cards.filter(has_text="Математика").locator(".subject-hint")).to_have_text("До «5» · +7 пятёрок")
+        physics = cards.filter(has_text="Физика")
+        expect(physics.locator(".subject-hint")).to_have_text("Выходит «5»")
+        expect(physics.locator(".mark-chip")).to_have_text(["5/4", "5"])
+        expect(physics).to_contain_text("3 оценки · 1 проп.")
+        page.get_by_role("button", name="Ниже 3,50").click()
+        expect(cards).to_have_count(1)
+        expect(cards).to_contain_text("Основы автоматики")
+        page.get_by_role("button", name="Без оценок").click()
+        expect(cards).to_have_text([re.compile("История")])
+        page.get_by_role("button", name="Без оценок").click()
+        page.get_by_label("Порядок предметов").select_option("high")
+        expect(cards.locator(".subject-card-head strong").first).to_have_text("Физика")
+        physics.click()
+        details = page.get_by_role("dialog")
+        expect(details.locator(".study-summary strong")).to_have_text("4,67")
+        expect(details.locator(".study-summary .final-grade")).to_have_text("выходит «5»")
+        expect(details.locator(".study-summary")).to_contain_text("За учебный год · 4,67 (3)")
+        for width in (320, 1366):
+            page.set_viewport_size({"width": width, "height": 800})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
+    def test_profile_average_falls_back_to_the_gradebook(self):
+        page = self.page
+        data = {"groups": [{"id": "local", "name": "Моя группа"}], "group": "local", "days": {},
+                "mmisGrades": {"at": "2026-12-03T11:00:00Z", "average": "4,73", "subjects": [
+                    {"subject": "Физика", "marks": [{"value": 5, "date": "2026-06-20"}, {"value": None, "label": "Зачёт"}]},
+                    {"subject": "История", "marks": [{"value": 4, "date": "2026-01-20"}]},
+                ]}}
+        page.evaluate('(data) => localStorage.setItem("diary.v1", JSON.stringify(data))', data)
+        page.reload()
+        page.get_by_role("button", name="Профиль", exact=True).click()
+        expect(page.locator(".average-value")).to_have_text("4,50")
+        page.get_by_text("Как считается средний балл").click()
+        expect(page.locator(".average-explain")).to_contain_text("Зачётная книжка ММИС.")
+        expect(page.locator(".average-explain")).to_contain_text("Средний по зачётке · 4,73.")
+        page.get_by_role("button", name="Семестр", exact=True).click()
+        expect(page.locator(".average-value")).to_have_text("—")
+        expect(page.locator(".profile-average .metric-note")).to_have_text("Оценок пока нет")
 
     def test_flame_has_a_tier_for_300_days(self):
         page = self.page
@@ -606,7 +743,7 @@ class Smoke(unittest.TestCase):
         page.route(self.origin + "/docs/", inject_account_page)
         page.route("**/api/mmis/session", lambda route: route.fulfill(json={
             "connected": True, "scope": scope, "name": "ЕАТК", "grades": True, "profileAverage": True,
-            "schedule": True, "journal": True,
+            "schedule": True, "journal": True, "journalHistory": True,
         }))
         headers = {"X-Diary-Account": scope}
         page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers=headers, json={
@@ -614,12 +751,17 @@ class Smoke(unittest.TestCase):
             "lessons": [
                 {"date": "2026-12-03", "number": 1, "name": "История", "room": "237"},
                 {"date": "2026-12-03", "number": 1, "name": "Экономика", "room": "238"},
+                {"date": "2026-12-04", "number": 1, "name": "История"},
+                {"date": "2026-12-05", "number": 1, "name": "История", "topic": "Дифф. зачёт"},
+                {"date": "2027-02-01", "number": 1, "name": "История"},
+            ],
+            "calendarEvents": [
+                {"date": "2026-12-06", "name": "История (Экзамен)", "start": "10:00", "room": "237"},
+                {"date": "2026-12-07", "name": "День открытых дверей"},
             ],
         }))
         gradebook_value = 4
         official_average = "4,73"
-        profile_average = "4,86"
-        page.route("**/api/mmis/average", lambda route: route.fulfill(headers=headers, json={"average": profile_average}))
         page.route("**/api/mmis/grades", lambda route: route.fulfill(headers=headers, json={
             "average": official_average,
             "subjects": [{"subject": "История", "marks": [
@@ -632,6 +774,7 @@ class Smoke(unittest.TestCase):
                 {"subject": "История", "label": "5", "value": 5, "teacher": "", "kind": "", "date": "2026-12-03"},
                 {"subject": "История", "label": "2", "value": 2, "teacher": "", "kind": "", "date": "2026-12-02"},
                 {"subject": "История", "label": "2", "value": 2, "teacher": "", "kind": "", "date": "2026-12-01"},
+                {"subject": "История", "label": "5", "value": 5, "teacher": "", "kind": "Экзамен", "date": "2026-12-02"},
                 {"subject": "История", "label": "СО", "attendance": True, "teacher": "", "kind": "", "date": "2026-12-02"},
             ], "attendanceDays": attendance,
         }
@@ -641,6 +784,14 @@ class Smoke(unittest.TestCase):
             route.fulfill(headers=headers, json=journal)
 
         page.route("**/api/mmis/journal", lambda route: send_journal(route) if pending_journal else pending_journal.append(route))
+        page.route("**/api/mmis/journal/*", lambda route: route.fulfill(headers=headers, json={
+            "complete": True,
+            "marks": [
+                {"subject": "Математика", "label": "5", "value": 5, "teacher": "", "kind": "", "date": "2025-11-17"},
+                {"subject": "Математика", "label": "4", "value": 4, "teacher": "", "kind": "", "date": "2025-11-18"},
+                {"subject": "Математика", "label": "5", "value": 5, "teacher": "", "kind": "Зачёт", "date": "2025-11-19"},
+            ] if route.request.url.endswith("/2025") else [],
+        }))
         page.goto(self.origin + "/docs/")
         expect(page.get_by_role("button", name="Моя учебная группа")).to_be_visible()
         expect(page.locator(".lesson")).to_contain_text("История")
@@ -652,8 +803,8 @@ class Smoke(unittest.TestCase):
         expect(details.locator(".study-marks .grade")).to_have_text(["5", "2", "2"])
         details.get_by_role("button", name="Закрыть").click()
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("4,86")
-        expect(page.get_by_text("Из профиля ММИС")).to_be_visible()
+        expect(page.locator(".average-value")).to_have_text("3,60")
+        expect(page.locator(".profile-average .metric-note")).to_have_text("5 оценок · по предметам 3,75")
         expect(page.get_by_text("2 курс, 3 семестр", exact=False)).to_be_visible()
         expect(page.locator(".profile-grade .grade")).to_have_text(["4", "Зачёт"])
         expect(page.locator("#flame")).to_have_text("1")
@@ -664,11 +815,19 @@ class Smoke(unittest.TestCase):
         page.get_by_role("button", name="Расписание", exact=True).click()
         expect(page.get_by_text("Источник · Расписание ММИС")).to_have_count(0)
         expect(page.locator(".lesson .grade")).to_have_text("5")
+        expect(page.locator('[data-date="2026-12-05"].control-day')).to_have_count(1)
+        expect(page.locator('[data-date="2026-12-06"][aria-label*="экзамен"]')).to_have_count(1)
+        page.locator('[data-date="2026-12-06"]').click()
+        expect(page.locator(".control-event")).to_contain_text("Экзамен")
+        expect(page.get_by_text("Нет пар", exact=True)).to_have_count(0)
+        page.locator('[data-date="2026-12-03"]').click()
         page.set_viewport_size({"width": 320, "height": 640})
         page.locator("button.lesson").click()
         details = page.get_by_role("dialog")
         self.assertTrue(details.evaluate("(el) => el.scrollWidth <= el.clientWidth"))
         expect(details.locator(".study-summary strong")).to_have_text("3,00")
+        expect(details.locator(".study-term strong").first).to_have_text("2")
+        expect(details.locator(".study-term")).to_contain_text("Зачёт")
         expect(details.locator(".study-marks .grade")).to_have_text(["5", "2", "2"])
         expect(details.locator(".study-forecast-results strong")).to_have_text(["Не хватит", "3"])
         details.get_by_label("Целевой средний балл").select_option("3.5")
@@ -697,14 +856,9 @@ class Smoke(unittest.TestCase):
         expect(page.locator(".profile-grade .grade")).to_have_text(["4"])
         gradebook_value = 3
         official_average = "4,67"
-        profile_average = "4,87"
         page.get_by_role("button", name="Обновить", exact=True).click()
         expect(page.locator(".profile-grade .grade")).to_have_text(["3"])
-        expect(page.locator(".profile-metric dd").first).to_have_text("4,87")
-        profile_average = None
-        page.get_by_role("button", name="Обновить", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("4,67")
-        expect(page.get_by_text("Из зачётки ММИС")).to_be_visible()
+        expect(page.locator(".average-value")).to_have_text("3,60")
         expect(page.get_by_role("button", name="Весь журнал")).to_have_count(0)
         attendance["2026-12-03"]["so"] = 1
         page.clock.fast_forward(16 * 60_000)
@@ -841,10 +995,11 @@ class Smoke(unittest.TestCase):
         expect(flame).to_have_attribute("data-tier", "paused")
         expect(flame).to_have_text("8")
         page.get_by_role("button", name="Профиль", exact=True).click()
-        expect(page.locator(".profile-metric dd").first).to_have_text("—")
+        expect(page.locator(".average-value")).to_have_text("4,50")
         expect(page.locator(".profile-metric dd").nth(1)).to_contain_text("10%")
         expect(page.locator(".profile-metric dd").nth(2)).to_contain_text("1")
         expect(page.get_by_role("heading", name="Оценки за занятия")).to_be_visible()
+        expect(page.get_by_role("heading", name="Зачётная книжка")).to_have_count(0)
         expect(page.get_by_text("ММИС не отдал зачётку.", exact=False)).to_be_visible()
         expect(page.locator(".profile-grade .grade")).to_have_text(["5", "4"])
         expect(page.get_by_text("по доступным данным", exact=False)).to_be_visible()
@@ -863,7 +1018,7 @@ class Smoke(unittest.TestCase):
         expect(page.locator(".lesson .grade")).to_have_count(0)
         expect(flame).to_have_text("8")
         page.get_by_role("button", name="Следующая неделя").click()
-        expect(page.get_by_text("В копии нет расписания на эту дату")).to_be_visible()
+        expect(page.get_by_text("Расписание на эту дату недоступно")).to_be_visible()
         page.get_by_role("button", name="Моё расписание", exact=True).click()
         expect(page.locator(".lesson")).to_have_count(1)
         expect(page.locator(".lesson .grade")).to_have_text("Д")
