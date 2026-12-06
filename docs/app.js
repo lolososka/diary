@@ -11,7 +11,7 @@ const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
 const STATS_ORIGIN = "https://diary-stats.spiny-giganotosaurus.workers.dev";
-const VERSION = "1.1.26";
+const VERSION = "1.1.27";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -1110,6 +1110,7 @@ function renderSettings() {
     <h2 class="section">Данные на устройстве</h2>
     ${action("calendar", "Резервная копия", "backup")}
     ${currentMmisSession?.admin ? action("settings", "Админ-панель", "admin") : ""}
+    ${action("info", "Правила Diary", "rules")}
     <div class="setting">${icon("info")}<span>Diary</span><small class="muted">${VERSION}</small></div>
     <p class="note">Diary отмечает заходы: ФИО и группу из ММИС, платформу и время. Эту статистику видит только автор приложения.</p>`;
 }
@@ -1685,13 +1686,15 @@ function reportVisit() {
     state = { ...state, device: crypto.randomUUID() };
     saveStatsState(state);
   }
-  const chosen = store.groups?.find((item) => item.id === store.group && !item.demo && item.id !== mmisGroupId);
+  // Without an MMIS sign-in only a real EATK group is reported, not a personal or imported schedule.
+  const chosen = store.groups?.find((item) => item.id === store.group && !item.demo)?.name?.trim().toLowerCase();
+  const collegeGroup = chosen && knownCollegeGroups.find((item) => item.name.toLowerCase() === chosen);
   const body = JSON.stringify({
     device: state.device,
     platform: globalThis.DiaryAndroid ? "android" : standalone() ? "pwa" : "web",
     version: VERSION,
     name: student?.name || "",
-    group: student?.group || chosen?.name || "",
+    group: student?.group || collegeGroup?.name || "",
   });
   const blob = new Blob([body], { type: "text/plain;charset=UTF-8" });
   try {
@@ -1712,7 +1715,34 @@ async function refreshStudent(session) {
   saveStatsState({ ...statsState(), student: { scope: session.scope, name: name.slice(0, 120), group: group.slice(0, 40), at: new Date().toISOString() } });
 }
 
+function rulesDialog() {
+  showModal(`<h2>Правила Diary</h2>
+    <p class="note">Diary — неофициальное приложение для студентов ЕАТК. Оно читает расписание и оценки из ММИС и ничего в ММИС не меняет.</p>
+    <p class="note">Чтобы автор видел, сколько людей пользуется Diary, приложение отмечает заходы: ФИО и группу из ММИС, платформу, версию приложения и время захода. Пароль от ММИС в статистику не попадает. Статистику видит только автор приложения.</p>
+    <p class="note">Пользуясь Diary после входа в аккаунт, вы соглашаетесь с этими правилами.</p>
+    <div class="actions"><button type="button" class="primary" data-action="close">Понятно</button></div>`);
+}
+
+// After signing in, each account sees the rules once; there is nothing to tick.
+function showRulesOnce(session) {
+  if (!statsUrl() || !session?.connected || session.expired) return;
+  const shown = () => {
+    const seen = statsState().rules;
+    return Array.isArray(seen) && seen.includes(session.scope);
+  };
+  const show = () => {
+    if (shown() || currentMmisSession?.scope !== session.scope) return true;
+    if (modal.open || !document.getElementById("diary-intro")?.hidden) return false;
+    const seen = statsState().rules;
+    saveStatsState({ ...statsState(), rules: [...(Array.isArray(seen) ? seen : []), session.scope].slice(-10) });
+    rulesDialog();
+    return true;
+  };
+  if (!show()) modal.addEventListener("close", () => setTimeout(show, 300), { once: true });
+}
+
 function visitWithSession(session) {
+  showRulesOnce(session);
   if (!session?.connected || session.expired || !session.profileAverage) return reportVisit();
   pendingStudent ??= refreshStudent(session).catch(() => {}).finally(() => { pendingStudent = undefined; });
   pendingStudent.then(reportVisit);
@@ -3184,6 +3214,9 @@ document.addEventListener("click", (e) => {
       break;
     case "admin":
       showAdminPanel();
+      break;
+    case "rules":
+      rulesDialog();
       break;
     case "webEntry":
       if (currentMmisSession?.connected) modal.close();
