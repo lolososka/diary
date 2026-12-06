@@ -643,12 +643,16 @@ class Smoke(unittest.TestCase):
         page.route("**/api/mmis/student", lambda route: route.fulfill(
             headers={"X-Diary-Account": scope}, json={"name": "Иванов Иван Иванович", "group": "ИС-21"}))
         page.goto(self.origin + "/docs/")
+        rules = page.get_by_role("dialog", name="Правила Diary")
+        expect(rules).to_contain_text("вы соглашаетесь с этими правилами")
+        expect(rules.get_by_role("checkbox")).to_have_count(0)
+        rules.get_by_role("button", name="Понятно").click()
         self.wait_for_visits(page)
         visit = page.evaluate("window.__visits[0]")
         self.assertEqual(visit["url"], "https://stats.test/v")
         body = visit["body"]
         self.assertRegex(body.pop("device"), r"^[0-9a-f-]{36}$")
-        self.assertEqual(body, {"platform": "web", "version": "1.1.26", "name": "Иванов Иван Иванович", "group": "ИС-21"})
+        self.assertEqual(body, {"platform": "web", "version": "1.1.27", "name": "Иванов Иван Иванович", "group": "ИС-21"})
         device = page.evaluate("JSON.parse(localStorage.getItem('diary.stats.v1')).device")
         # Coming back within five minutes does not report another visit; the device id stays.
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
@@ -657,14 +661,18 @@ class Smoke(unittest.TestCase):
         page.reload()
         self.wait_for_visits(page)
         self.assertEqual(page.evaluate("window.__visits[0].body.device"), device)
+        # The rules are shown once per account and stay available in Settings.
+        expect(page.get_by_role("dialog", name="Правила Diary")).to_have_count(0)
         page.get_by_role("button", name="Настройки", exact=True).click()
         expect(page.get_by_text("Diary отмечает заходы")).to_be_visible()
+        page.get_by_role("button", name="Правила Diary").click()
+        expect(page.get_by_role("dialog", name="Правила Diary")).to_be_visible()
 
     def test_a_guest_visit_is_reported_without_a_name(self):
         page = self.page
         page.evaluate("""() => {
             localStorage.setItem("diary.stats.v1", JSON.stringify({ url: "https://stats.test/v" }));
-            localStorage.setItem("diary.v1", JSON.stringify({ groups: [{ id: "g1", name: "ТО-31" }], group: "g1", days: {} }));
+            localStorage.setItem("diary.v1", JSON.stringify({ groups: [{ id: "local", name: "Моё расписание" }], group: "local", days: {} }));
         }""")
         page.add_init_script("""
             window.__visits = [];
@@ -674,7 +682,18 @@ class Smoke(unittest.TestCase):
         page.clock.run_for(5000)
         self.wait_for_visits(page)
         visit = page.evaluate("window.__visits[0]")
-        self.assertEqual((visit["platform"], visit["name"], visit["group"]), ("web", "", "ТО-31"))
+        # A personal schedule is not a group; a guest without a real EATK group reports none.
+        self.assertEqual((visit["platform"], visit["name"], visit["group"]), ("web", "", ""))
+        expect(page.get_by_role("dialog", name="Правила Diary")).to_have_count(0)
+        page.evaluate("""() => {
+            const stats = JSON.parse(localStorage.getItem("diary.stats.v1"));
+            localStorage.setItem("diary.stats.v1", JSON.stringify({ url: stats.url, device: stats.device }));
+            localStorage.setItem("diary.v1", JSON.stringify({ groups: [{ id: "g1", name: "б2-24" }], group: "g1", days: {} }));
+        }""")
+        page.reload()
+        page.clock.run_for(5000)
+        self.wait_for_visits(page)
+        self.assertEqual(page.evaluate("window.__visits[0].group"), "Б2-24")
 
     def test_owner_can_open_the_admin_panel(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce",
