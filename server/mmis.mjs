@@ -33,6 +33,7 @@ const files = new Map([
   ["/app.js", "text/javascript; charset=utf-8"],
   ["/sync.js", "text/javascript; charset=utf-8"],
   ["/grades.js", "text/javascript; charset=utf-8"],
+  ["/grade-report.js", "text/javascript; charset=utf-8"],
   ["/schedule.js", "text/javascript; charset=utf-8"],
   ["/college-groups.js", "text/javascript; charset=utf-8"],
   ["/style.css", "text/css; charset=utf-8"],
@@ -986,8 +987,8 @@ export function createDiaryServer(settings) {
             );
           if (pathname === "/admin") body = body
             .replace("<head>", '<head><meta name="diary-entry" content="admin">')
-            .replace('src="./app.js"', 'src="/app.js?v=1.1.24"')
-            .replace('href="./style.css"', 'href="/style.css?v=1.1.24"');
+            .replace('src="./app.js"', 'src="/app.js?v=1.1.25"')
+            .replace('href="./style.css"', 'href="/style.css?v=1.1.25"');
         } else {
           res.setHeader("Cache-Control", "no-cache");
         }
