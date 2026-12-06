@@ -7,3 +7,6 @@ node_modules/
 *.keystore
 *.p12
 .env
+
+.wrangler/
+stats/.wrangler/

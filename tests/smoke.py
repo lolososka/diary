@@ -49,8 +49,13 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
 
+class TestServer(ThreadingHTTPServer):
+    # Pages load many modules at once; a longer queue avoids refused connections on Windows.
+    request_queue_size = 64
+
+
 def start_server(handler, tls=None):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server = TestServer(("127.0.0.1", 0), handler)
     if tls:
         server.socket = tls.wrap_socket(server.socket, server_side=True)
     Thread(target=server.serve_forever, daemon=True).start()
@@ -607,6 +612,69 @@ class Smoke(unittest.TestCase):
         expect(flame).to_have_attribute("data-tier", "rose")
         expect(flame).to_have_text("8")
         expect(page.locator("#flame-message")).to_contain_text("следующий цвет на 15-й день")
+
+    def wait_for_visits(self, page, count=1):
+        # The page CSP forbids eval, so wait_for_function cannot be used here.
+        for _ in range(100):
+            if page.evaluate("window.__visits.length") >= count:
+                return
+            page.wait_for_timeout(50)
+        self.fail("No visit was reported")
+
+    def test_visits_are_reported_with_the_student_name_and_group(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.add_init_script("""
+            if (!localStorage.getItem("diary.stats.v1"))
+                localStorage.setItem("diary.stats.v1", JSON.stringify({ url: "https://stats.test/v" }));
+            window.__visits = [];
+            navigator.sendBeacon = (url, data) => { data.text().then((text) => __visits.push({ url, body: JSON.parse(text) })); return true; };
+        """)
+        def inject_account_page(route):
+            original = route.fetch()
+            body = original.text().replace("<head>", '<head><meta name="diary-mmis-account" content="hosted">')
+            route.fulfill(response=original, body=body)
+        scope = "c" * 64
+        page.route(self.origin + "/docs/", inject_account_page)
+        page.route("**/api/mmis/session", lambda route: route.fulfill(json={
+            "connected": True, "scope": scope, "profileAverage": True,
+        }))
+        page.route("**/api/mmis/student", lambda route: route.fulfill(
+            headers={"X-Diary-Account": scope}, json={"name": "Иванов Иван Иванович", "group": "ИС-21"}))
+        page.goto(self.origin + "/docs/")
+        self.wait_for_visits(page)
+        visit = page.evaluate("window.__visits[0]")
+        self.assertEqual(visit["url"], "https://stats.test/v")
+        body = visit["body"]
+        self.assertRegex(body.pop("device"), r"^[0-9a-f-]{36}$")
+        self.assertEqual(body, {"platform": "web", "version": "1.1.26", "name": "Иванов Иван Иванович", "group": "ИС-21"})
+        device = page.evaluate("JSON.parse(localStorage.getItem('diary.stats.v1')).device")
+        # Coming back within five minutes does not report another visit; the device id stays.
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_timeout(300)
+        self.assertEqual(page.evaluate("window.__visits.length"), 1)
+        page.reload()
+        self.wait_for_visits(page)
+        self.assertEqual(page.evaluate("window.__visits[0].body.device"), device)
+        page.get_by_role("button", name="Настройки", exact=True).click()
+        expect(page.get_by_text("Diary отмечает заходы")).to_be_visible()
+
+    def test_a_guest_visit_is_reported_without_a_name(self):
+        page = self.page
+        page.evaluate("""() => {
+            localStorage.setItem("diary.stats.v1", JSON.stringify({ url: "https://stats.test/v" }));
+            localStorage.setItem("diary.v1", JSON.stringify({ groups: [{ id: "g1", name: "ТО-31" }], group: "g1", days: {} }));
+        }""")
+        page.add_init_script("""
+            window.__visits = [];
+            navigator.sendBeacon = (url, data) => { data.text().then((text) => __visits.push(JSON.parse(text))); return true; };
+        """)
+        page.reload()
+        page.clock.run_for(5000)
+        self.wait_for_visits(page)
+        visit = page.evaluate("window.__visits[0]")
+        self.assertEqual((visit["platform"], visit["name"], visit["group"]), ("web", "", "ТО-31"))
 
     def test_owner_can_open_the_admin_panel(self):
         context = self.browser.new_context(service_workers="block", reduced_motion="reduce",

@@ -200,6 +200,10 @@ function htmlEscape(value) {
   );
 }
 
+function studentText(value, limit) {
+  return typeof value === "string" ? value.replace(/[\p{C}\s]+/gu, " ").trim().slice(0, limit) : "";
+}
+
 function adminEntryPage(res, status, message, headOnly = false) {
   res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'");
   return reply(res, status, headOnly ? "" : `<!doctype html>
@@ -856,6 +860,21 @@ export function createDiaryServer(settings) {
         return json(res, 200, { average: normalizeGradeAverage(result.data.avgMark) });
       }
 
+      // The student's name and group label their visits in the owner's statistics.
+      if (pathname === "/api/mmis/student" && method === "GET") {
+        const session = getSession(req, id, Boolean(apkId));
+        if (!session) return reply(res, 401, "Войди через ММИС.");
+        if (session.provider.mode !== "password") return reply(res, 404, "Источник не подключён.");
+        const response = await fetchForSession(session, new URL("/api/tokenauth", session.provider.origin), "application/json");
+        if (!response.ok) return reply(res, 502, "ММИС не вернул профиль.");
+        const user = JSON.parse((await boundedBody(response, 65_536)).toString("utf8"))?.data?.user;
+        if (sessions.get(id) !== session) return reply(res, 401, "Сеанс завершён.");
+        if (user?.userID !== session.subjectId) return reply(res, 502, "ММИС не вернул профиль.");
+        writeNewSessionCookies(req, res, id, session);
+        res.setHeader("X-Diary-Account", session.scope);
+        return json(res, 200, { name: studentText(user.fullName, 120), group: studentText(user.group, 40) });
+      }
+
       if (pathname === "/auth/mmis/logout" && method === "POST") {
         if (!apkId && req.headers.origin !== cfg.publicOrigin)
           return reply(res, 403, "Источник запроса недопустим.");
@@ -987,8 +1006,8 @@ export function createDiaryServer(settings) {
             );
           if (pathname === "/admin") body = body
             .replace("<head>", '<head><meta name="diary-entry" content="admin">')
-            .replace('src="./app.js"', 'src="/app.js?v=1.1.25"')
-            .replace('href="./style.css"', 'href="/style.css?v=1.1.25"');
+            .replace('src="./app.js"', 'src="/app.js?v=1.1.26"')
+            .replace('href="./style.css"', 'href="/style.css?v=1.1.26"');
         } else {
           res.setHeader("Cache-Control", "no-cache");
         }
