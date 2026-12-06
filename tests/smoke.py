@@ -652,7 +652,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(visit["url"], "https://stats.test/v")
         body = visit["body"]
         self.assertRegex(body.pop("device"), r"^[0-9a-f-]{36}$")
-        self.assertEqual(body, {"platform": "web", "version": "1.1.27", "name": "Иванов Иван Иванович", "group": "ИС-21"})
+        self.assertEqual(body, {"platform": "web", "version": "1.1.28", "name": "Иванов Иван Иванович", "group": "ИС-21"})
         device = page.evaluate("JSON.parse(localStorage.getItem('diary.stats.v1')).device")
         # Coming back within five minutes does not report another visit; the device id stays.
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
@@ -1199,6 +1199,120 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_text("Этот файл заменит предыдущую импортированную ведомость.")).to_be_visible()
         page.get_by_role("button", name="Сохранить оценки").click()
         expect(dialog.locator(".grade-mm")).to_have_text("5")
+
+    def test_the_week_can_be_copied_as_text_in_the_browser(self):
+        page = self.page
+        self.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=self.origin)
+        page.evaluate("""(days) => localStorage.setItem("diary.v1", JSON.stringify({
+            groups: [{id: "g1", name: "ИС-21"}], group: "g1", days
+        }))""", {
+            "g1@2026-11-30": [{"name": "Физика", "room": "305", "teacher": "Петров П. П."}],
+            "g1@2026-12-01": [], "g1@2026-12-02": [],
+            "g1@2026-12-03": [{"name": "Математика"}, {"free": True}, {"name": "История", "room": "210"}],
+            "g1@2026-12-04": [],
+        })
+        page.reload()
+        page.get_by_role("button", name="Вся неделя").click()
+        page.get_by_role("button", name="Расписание недели текстом").click()
+        dialog = page.get_by_role("dialog", name="Неделя текстом")
+        text = dialog.get_by_role("textbox", name="Расписание недели текстом")
+        expect(text).to_have_value(
+            "ИС-21 · 30 ноября — 4 декабря\n\n"
+            "Понедельник, 30 ноября\n1. Физика, каб. 305\n\n"
+            "Вторник, 1 декабря\nНет пар\n\nСреда, 2 декабря\nНет пар\n\n"
+            "Четверг, 3 декабря\n1. Математика\n3. История, каб. 210\n\n"
+            "Пятница, 4 декабря\nНет пар\n\n"
+            "Расписание из Diary: https://diary-mmis.onrender.com/")
+        dialog.get_by_role("checkbox", name="Преподаватели").check()
+        dialog.get_by_role("checkbox", name="Ссылка на Diary").uncheck()
+        expect(text).to_have_value(re.compile(r"1\. Физика, каб\. 305, Петров П\. П\."))
+        self.assertNotIn("diary-mmis.onrender.com", text.input_value())
+        dialog.get_by_role("button", name="Скопировать").click()
+        expect(dialog.get_by_role("status")).to_have_text("Скопировано — вставь в чат.")
+        # Windows keeps clipboard line breaks as CRLF.
+        copied = page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n")
+        self.assertEqual(copied, text.input_value())
+        dialog.get_by_role("button", name="Закрыть").click()
+        page.get_by_role("button", name="Следующая неделя").click()
+        page.get_by_role("button", name="Расписание недели текстом").click()
+        expect(dialog.get_by_role("textbox")).to_have_value("На эту неделю расписания нет.")
+        expect(dialog.get_by_role("button", name="Скопировать")).to_be_disabled()
+        for width in (320, 390):
+            page.set_viewport_size({"width": width, "height": 700})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
+    def test_android_offers_notifications_and_shares_the_week(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+        context.add_init_script("""window.notifyRequests = [];
+            window.notifyState = sessionStorage.getItem("notifyState") || "permission";
+            window.DiaryAndroid = {
+                signInMmis() {},
+                copyText(text) { window.copied = text; return true; },
+                shareText(text) { window.shared = text; },
+                notificationState() { return window.notifyState; },
+                setNotifications(enabled) {
+                    window.notifyRequests.push(enabled);
+                    window.notifyState = enabled ? "on" : "off";
+                    sessionStorage.setItem("notifyState", window.notifyState);
+                    setTimeout(() => window.diaryNotificationsChanged(window.notifyState));
+                },
+            };""")
+        page = context.new_page()
+        page.clock.install(time="2026-12-03T11:00:00Z")
+        scope = "f" * 64
+        page.route("**/api/mmis/session", lambda route: route.fulfill(json={
+            "connected": True, "scope": scope, "schedule": True, "grades": False,
+        }))
+        page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers={"X-Diary-Account": scope}, json={
+            "group": "ИС-21", "lessons": [
+                {"date": "2026-12-03", "number": 1, "name": "Физика", "room": "123",
+                 "start": "08:40", "end": "10:10", "teacher": "Петров П. П."},
+                {"date": "2026-12-05", "number": 2, "name": "История"},
+            ],
+        }))
+        page.route("**/api/mmis/journal", lambda route: route.fulfill(headers={"X-Diary-Account": scope}, json={
+            "complete": True, "marks": [], "attendanceDays": {},
+        }))
+        page.goto(self.origin + "/docs/")
+        offer = page.get_by_role("dialog", name="Уведомления")
+        expect(offer).to_contain_text("новая оценка")
+        offer.get_by_role("button", name="Включить").click()
+        expect(page.locator("#toast")).to_have_text("Уведомления включены")
+        self.assertEqual(page.evaluate("window.notifyRequests"), [True])
+        # The offer is made once per account.
+        page.evaluate("sessionStorage.setItem('notifyState', 'permission')")
+        page.reload()
+        expect(page.get_by_role("button", name="ИС-21")).to_be_visible()
+        page.wait_for_timeout(600)
+        expect(page.get_by_role("dialog", name="Уведомления")).to_have_count(0)
+
+        page.get_by_role("button", name="Настройки", exact=True).click()
+        switch = page.get_by_role("switch", name="Новые оценки и замены")
+        expect(switch).to_have_attribute("aria-checked", "false")
+        expect(page.get_by_text("Нажми на переключатель и разреши уведомления.")).to_be_visible()
+        switch.click()
+        expect(switch).to_have_attribute("aria-checked", "true")
+        expect(page.get_by_text("раз в 2 часа")).to_be_visible()
+        switch.click()
+        expect(switch).to_have_attribute("aria-checked", "false")
+        self.assertEqual(page.evaluate("window.notifyRequests"), [True, False])
+
+        page.get_by_role("button", name="Назад", exact=True).click()
+        page.get_by_role("button", name="Вся неделя").click()
+        page.get_by_role("button", name="Расписание недели текстом").click()
+        dialog = page.get_by_role("dialog", name="Неделя текстом")
+        value = dialog.get_by_role("textbox").input_value()
+        self.assertIn("Четверг, 3 декабря\n1. 08:40–10:10 Физика, каб. 123", value)
+        self.assertIn("Суббота, 5 декабря\n2. История", value)
+        dialog.get_by_role("button", name="Скопировать").click()
+        expect(dialog.get_by_role("status")).to_have_text("Скопировано — вставь в чат.")
+        self.assertEqual(page.evaluate("window.copied"), value)
+        dialog.get_by_role("button", name="Отправить").click()
+        self.assertEqual(page.evaluate("window.shared"), value)
+        page.evaluate("window.diaryOpenProfile()")
+        expect(page.get_by_role("heading", name="Профиль", exact=True)).to_be_visible()
+        expect(page.get_by_role("dialog")).to_have_count(0)
 
 
 if __name__ == "__main__":
