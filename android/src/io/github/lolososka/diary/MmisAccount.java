@@ -44,6 +44,7 @@ final class MmisAccount {
     private static final String LOGIN = "/api/tokenauth";
     private static final String GRADES = "/api/EducationalActivity/ZachBook?studentID=null";
     private static final String AVERAGE = "/api/mmis/average";
+    private static final String STUDENT = "/api/mmis/student";
     private static final String RASP = "/api/Rasp?";
     private static final String JOURNAL_LIST = "/api/Journals/JournalList";
     private static final String JOURNAL = "/api/Journals/Journal?journalID=";
@@ -117,7 +118,7 @@ final class MmisAccount {
     static boolean accepts(String method, String path) {
         return "GET".equals(method) && path != null && ("/api/mmis/session".equals(path)
             || "/api/mmis/grades".equals(path) || "/api/mmis/schedule".equals(path)
-            || "/api/mmis/journal".equals(path) || AVERAGE.equals(path)
+            || "/api/mmis/journal".equals(path) || AVERAGE.equals(path) || STUDENT.equals(path)
             || path.matches("/api/mmis/journal/[0-9]{4}")
             || path.matches(CATALOG + "(group|teacher|room)")
             || path.matches(VIEW_SCHEDULE + "(group|teacher|prepod|room)/-?[1-9][0-9]{0,9}"))
@@ -156,6 +157,22 @@ final class MmisAccount {
                     return response(200, new JSONObject(), null);
                 case AVERAGE:
                     return profileAverage(session);
+                case STUDENT: {
+                    // The student's name and group label their visits in the owner's statistics.
+                    if (session == null || session.token == null) return response(401, null, null);
+                    Reply account = request(LOGIN, null, session.token);
+                    if (account.status == 401 || account.status == 403) {
+                        clearSession(session, true);
+                        return response(401, null, null);
+                    }
+                    JSONObject user = data(account.body).optJSONObject("user");
+                    if (account.status != 200 || account.body.optInt("state") != 1 || user == null
+                            || !validStudentId(user.optLong("userID")))
+                        return response(502, null, null);
+                    JSONObject student = new JSONObject().put("name", field(user, "fullName", 120))
+                        .put("group", field(user, "group", 40));
+                    return active == session ? response(200, student, session.scope) : response(401, null, null);
+                }
                 case "/api/mmis/grades":
                     if (session == null || session.token == null) return response(401, null, null);
                     Reply grades = request(GRADES, null, session.token);
