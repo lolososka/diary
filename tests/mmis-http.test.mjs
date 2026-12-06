@@ -43,7 +43,8 @@ before(async () => {
         : json({ state: -1, msg: "invalid" }, 400);
     }
     if (path === "/api/tokenauth")
-      return json({ state: 1, data: { user: { userID: options.headers.Authorization === "Bearer fixture-other" ? -99 : -42 } } });
+      return json({ state: 1, data: { user: options.headers.Authorization === "Bearer fixture-other" ? { userID: -99 }
+        : { userID: -42, fullName: " Иванов\u0000 Иван\nИванович ", group: "ИС-21" } } });
     if (path === "/api/Auth/UpdateToken") {
       assert.equal(options.method, "POST");
       assert.match(options.headers.Cookie, /refreshToken=fixture-refresh/);
@@ -166,6 +167,11 @@ test("student login returns only the account's normalized gradebook and schedule
   assert.equal(profileAverage.status, 200);
   assert.equal(profileAverage.headers.get("X-Diary-Account"), account.scope);
   assert.deepEqual(await profileAverage.json(), { average: 4.86 });
+  assert.equal((await realFetch(local + "/api/mmis/student")).status, 401);
+  const student = await realFetch(local + "/api/mmis/student", { headers: { Cookie: sessionCookie } });
+  assert.equal(student.status, 200);
+  assert.equal(student.headers.get("X-Diary-Account"), account.scope);
+  assert.deepEqual(await student.json(), { name: "Иванов Иван Иванович", group: "ИС-21" });
   const rows = gradebook.subjects;
   assert.equal(rows[0].marks[0].value, 5);
   assert.equal(rows[0].marks[0].date, "2026-12-03");

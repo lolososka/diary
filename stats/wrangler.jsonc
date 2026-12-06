@@ -1,0 +1,17 @@
+{
+  // Visit statistics for Diary: the web app and the Android app report visits,
+  // the owner reads them on the admin page served by this Worker.
+  "name": "diary-stats",
+  "main": "src/index.js",
+  "compatibility_date": "2026-07-28",
+  "account_id": "61c701efb6a9e5cf798965790d59bf33",
+  "workers_dev": true,
+  "keep_names": false,
+  "d1_databases": [
+    { "binding": "DB", "database_name": "diary-stats", "database_id": "a02ab0e3-8912-4b58-aa02-a3025e5ee8f5", "migrations_dir": "migrations" }
+  ],
+  "vars": {
+    "ALLOWED_ORIGINS": "https://diary-mmis.onrender.com,https://appassets.androidplatform.net,https://lolososka.github.io"
+  }
+  // ADMIN_TOKEN is a secret: wrangler secret put ADMIN_TOKEN
+}

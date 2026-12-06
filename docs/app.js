@@ -10,7 +10,8 @@ const MMIS_ANDROID =
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.25";
+const STATS_ORIGIN = "https://diary-stats.spiny-giganotosaurus.workers.dev";
+const VERSION = "1.1.26";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -1109,12 +1110,15 @@ function renderSettings() {
     <h2 class="section">Данные на устройстве</h2>
     ${action("calendar", "Резервная копия", "backup")}
     ${currentMmisSession?.admin ? action("settings", "Админ-панель", "admin") : ""}
-    <div class="setting">${icon("info")}<span>Diary</span><small class="muted">${VERSION}</small></div>`;
+    <div class="setting">${icon("info")}<span>Diary</span><small class="muted">${VERSION}</small></div>
+    <p class="note">Diary отмечает заходы: ФИО и группу из ММИС, платформу и время. Эту статистику видит только автор приложения.</p>`;
 }
 
 function showAdminPanel() {
   if (!hostedMmis || !currentMmisSession?.admin) return;
-  showModal(`<h2>Админ-панель Diary</h2><p class="note" role="status" id="admin-status">Загружаю статистику…</p>
+  showModal(`<h2>Админ-панель Diary</h2>
+    <a class="secondary install-link" href="${STATS_ORIGIN}/" target="_blank" rel="noopener noreferrer">Статистика посещений</a>
+    <p class="note" role="status" id="admin-status">Загружаю статистику…</p>
     <div id="admin-content"></div>
     <div class="actions"><button type="button" class="secondary" data-action="close">Закрыть</button>
     <button type="button" class="primary" id="admin-refresh">Обновить</button></div>`);
@@ -1224,6 +1228,7 @@ function activateMmisSession(session) {
   }
   if (gradesChanged || accountChanged || (adminChanged && tab === "settings")) render();
   if (gradesChanged || accountChanged) refreshMmisData(session);
+  visitWithSession(session);
   return session;
 }
 
@@ -1632,6 +1637,85 @@ async function fetchMmisSchedule(session, signal) {
   store = next;
   updateMmisScreen("schedule");
   return true;
+}
+
+// Visits are reported to the owner's statistics with the student's name and group from MMIS.
+const statsKey = "diary.stats.v1";
+const visitInterval = 5 * 60_000;
+let lastVisit = { at: 0, named: false };
+let pendingStudent;
+
+function statsState() {
+  try {
+    const state = JSON.parse(localStorage.getItem(statsKey));
+    return state && typeof state === "object" ? state : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStatsState(state) {
+  try {
+    localStorage.setItem(statsKey, JSON.stringify(state));
+  } catch {
+    // Without storage the visit is reported from a new device id next time.
+  }
+}
+
+function statsUrl() {
+  const override = statsState().url;
+  if (typeof override === "string" && /^https?:\/\/[^/]+\/v$/.test(override)) return override;
+  return location.protocol === "https:" && !/^(localhost|127\.|\[::1\])/.test(location.hostname) ? STATS_ORIGIN + "/v" : "";
+}
+
+function currentStudent() {
+  const student = statsState().student;
+  return currentMmisSession?.connected && student?.scope === currentMmisSession.scope ? student : null;
+}
+
+function reportVisit() {
+  const url = statsUrl();
+  if (!url || document.visibilityState === "hidden") return;
+  const student = currentStudent();
+  const now = Date.now();
+  if (now - lastVisit.at < visitInterval && (lastVisit.named || !student)) return;
+  lastVisit = { at: now, named: Boolean(student) };
+  let state = statsState();
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(state.device || "")) {
+    state = { ...state, device: crypto.randomUUID() };
+    saveStatsState(state);
+  }
+  const chosen = store.groups?.find((item) => item.id === store.group && !item.demo && item.id !== mmisGroupId);
+  const body = JSON.stringify({
+    device: state.device,
+    platform: globalThis.DiaryAndroid ? "android" : standalone() ? "pwa" : "web",
+    version: VERSION,
+    name: student?.name || "",
+    group: student?.group || chosen?.name || "",
+  });
+  const blob = new Blob([body], { type: "text/plain;charset=UTF-8" });
+  try {
+    if (navigator.sendBeacon?.(url, blob)) return;
+  } catch {
+    // Fall back to fetch below.
+  }
+  fetch(url, { method: "POST", body: blob, credentials: "omit", keepalive: true }).catch(() => {});
+}
+
+async function refreshStudent(session) {
+  const saved = statsState().student;
+  if (saved?.scope === session.scope && Date.now() - Date.parse(saved.at) < 86_400_000) return;
+  const response = await fetch("/api/mmis/student", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+  if (!response.ok || response.headers.get("X-Diary-Account") !== session.scope) return;
+  const { name, group } = await response.json();
+  if (typeof name !== "string" || typeof group !== "string" || currentMmisSession?.scope !== session.scope) return;
+  saveStatsState({ ...statsState(), student: { scope: session.scope, name: name.slice(0, 120), group: group.slice(0, 40), at: new Date().toISOString() } });
+}
+
+function visitWithSession(session) {
+  if (!session?.connected || session.expired || !session.profileAverage) return reportVisit();
+  pendingStudent ??= refreshStudent(session).catch(() => {}).finally(() => { pendingStudent = undefined; });
+  pendingStudent.then(reportVisit);
 }
 
 // The official MMIS profile figure is shown next to the Diary calculation for comparison.
@@ -3201,6 +3285,11 @@ if (globalThis.DiaryAndroid) {
     mmisSession().then(refreshMmisData).catch(() => {});
 }
 render();
+// A visit is reported once the MMIS session is known, or after a short wait without one.
+setTimeout(() => currentMmisSession || reportVisit(), 4000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !hostedMmis) visitWithSession(currentMmisSession);
+});
 if (!hostedMmis) startDiaryIntro();
 if (hostedMmis) {
   startHostedDiary();
