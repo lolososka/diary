@@ -1,5 +1,8 @@
 import { getSyncUrl, fetchCsv, readCsvResponse } from "./sync.js";
-import { gradeStats, marksNeeded, normalizeGradeAverage, normalizeGrades } from "./grades.js";
+import { normalizeGradeAverage, normalizeGrades } from "./grades.js";
+import {
+  archiveSummary, expectedGrade, gradeReport, gradeStats, marksNeeded, nextGradeTarget, subjectKey, validArchiveRecord,
+} from "./grade-report.js";
 import { controlLabels, scheduledControl, semesterPeriod } from "./schedule.js";
 import { collegeGroups } from "./college-groups.js";
 const MMIS_ANDROID =
@@ -7,7 +10,7 @@ const MMIS_ANDROID =
 const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
-const VERSION = "1.1.24";
+const VERSION = "1.1.25";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -23,6 +26,7 @@ const localKey = "diary.v1";
 let storageKey = localKey;
 let currentMmisSession;
 let pendingMmisGrades;
+let pendingMmisAverage;
 let pendingMmisSchedule;
 let pendingMmisJournal;
 let loadingJournalHistory;
@@ -59,6 +63,8 @@ const initial = {
   imports: {},
   syncedDays: {},
 };
+// Used while the saved store is validated at startup, so it is declared before readStore().
+const profilePeriods = { semester: "Семестр", year: "Год", all: "Всё время" };
 let store;
 let tab = "home",
   last = "home",
@@ -73,6 +79,11 @@ let profileSubject = "";
 let profileMarkLimit = 12;
 let profileRefresh;
 let profileGradeNotice = "";
+let profileFilter = "all";
+let profileSort = "low";
+let profileQuery = "";
+const profileReports = new WeakMap();
+const gradeSourceCache = new WeakMap();
 const scheduleCatalogs = new Map();
 const scheduleKinds = { group: "Группы", teacher: "Преподаватели", room: "Аудитории" };
 const localSchedules = new WeakMap();
@@ -402,6 +413,45 @@ function selectScheduleDay(day) {
   renderSchedule(true);
 }
 
+function shiftScheduleDay(step) {
+  selectScheduleDay(daykey(add(date, step)));
+  main.querySelector(".agenda")?.classList.add(step > 0 ? "agenda-next" : "agenda-prev");
+}
+
+// On the timetable a horizontal swipe over the day opens the previous or next day.
+let agendaSwipe;
+let suppressAgendaClick = false;
+main.addEventListener("pointerdown", (event) => {
+  suppressAgendaClick = false;
+  agendaSwipe = tab === "schedule" && event.isPrimary && event.pointerType !== "mouse" &&
+    event.target.closest(".schedule-content") ? { id: event.pointerId, x: event.clientX, y: event.clientY, at: event.timeStamp } : undefined;
+});
+main.addEventListener("pointercancel", () => { agendaSwipe = undefined; });
+main.addEventListener("pointerup", (event) => {
+  const start = agendaSwipe;
+  agendaSwipe = undefined;
+  if (!start || start.id !== event.pointerId || tab !== "schedule") return;
+  const dx = event.clientX - start.x;
+  const dy = event.clientY - start.y;
+  if (Math.abs(dx) < 64 || Math.abs(dx) < 1.6 * Math.abs(dy) || event.timeStamp - start.at > 700) return;
+  suppressAgendaClick = true;
+  shiftScheduleDay(dx < 0 ? 1 : -1);
+});
+main.addEventListener("click", (event) => {
+  if (!suppressAgendaClick) return;
+  suppressAgendaClick = false;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+document.addEventListener("keydown", (event) => {
+  if (tab !== "schedule" || modal.open || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      (event.key !== "ArrowLeft" && event.key !== "ArrowRight") ||
+      event.target.closest?.("input, select, textarea")) return;
+  event.preventDefault();
+  shiftScheduleDay(event.key === "ArrowRight" ? 1 : -1);
+  if (event.target.closest?.(".week")) main.querySelector(".day.active")?.focus();
+});
+
 function selectWeekPill(week) {
   const buttons = [...week.querySelectorAll(".day")];
   const index = buttons.findIndex((button) => button.dataset.date === daykey(date));
@@ -620,35 +670,199 @@ function attendanceStats(journal, period) {
 const numberText = (value, digits = 1) =>
   value.toLocaleString("ru-RU", { maximumFractionDigits: digits });
 
-function profileSemesterStats(journal) {
-  if (!journal) return "";
+const averageText = (value) => Number.isFinite(value) ? subjectAverage.format(value) : "—";
+
+function plural(count, one, few, many) {
+  const rest = Math.abs(count) % 100;
+  const last = rest % 10;
+  return rest > 10 && rest < 20 ? many : last === 1 ? one : last >= 2 && last <= 4 ? few : many;
+}
+
+const gradeWords = {
+  5: ["пятёрка", "пятёрки", "пятёрок"], 4: ["четвёрка", "четвёрки", "четвёрок"],
+  3: ["тройка", "тройки", "троек"], 2: ["двойка", "двойки", "двоек"],
+};
+const gradeCount = (count, value) => `${count} ${plural(count, ...gradeWords[value])}`;
+const toneFor = (average) => !Number.isFinite(average) ? "none" : `g${expectedGrade(average)}`;
+
+const currentSemester = () => semesterPeriod(schoolDate.format(today()));
+const inPeriod = (day, period) => !period.from || (typeof day === "string" && day >= period.from && day <= period.to);
+const schoolYearOf = (day) => Number(day.slice(0, 4)) - (day.slice(5, 7) < "09" ? 1 : 0);
+
+function profilePeriod(kind = store.profilePeriod) {
   const now = today();
-  const period = semesterPeriod(schoolDate.format(now));
-  const startYear = Number(period.from.slice(0, 4)) - (period.semester === 2 ? 1 : 0);
-  const grades = classGradeTotals(journal.marks.filter(({ date }) => date >= period.from && date <= period.to));
-  const attendance = attendanceStats(journal, period);
-  const open = main.querySelector(".profile-semester")?.open;
-  const absences = attendance?.total
-    ? `${attendance.missed} из ${attendance.total} ч · ${numberText(100 * attendance.missed / attendance.total)}%`
-    : "—";
-  const coverage = journal.complete ? "" : journal.loaded !== null && journal.total !== null
-    ? `Журналов загружено · ${journal.loaded} из ${journal.total}` : "Неполные данные";
-  return `<details class="profile-semester glass"${open ? " open" : ""}>
-    <summary>${period.semester}-й семестр · ${startYear}–${startYear + 1}</summary>
-    <dl>
-      <div><dt>Средний за занятия</dt><dd>${grades.count ? subjectAverage.format(grades.average) : "—"}</dd></div>
-      <div><dt>Оценок</dt><dd>${grades.count}</dd></div>
-      <div><dt>Пропуски</dt><dd>${absences}</dd></div>
-    </dl>
-    ${coverage ? `<small class="muted">${coverage}</small>` : ""}
-  </details>`;
+  if (kind === "semester") {
+    const period = semesterPeriod(schoolDate.format(now));
+    const start = Number(period.from.slice(0, 4)) - (period.semester === 2 ? 1 : 0);
+    return { ...period, kind, caption: `${period.semester}-й семестр · ${start}–${start + 1}` };
+  }
+  const start = Number(schoolYearStart(now).slice(0, 4));
+  if (kind === "year")
+    return { from: `${start}-09-01`, to: `${start + 1}-08-31`, kind, caption: `Учебный год · ${start}–${start + 1}` };
+  return { kind: "all", caption: "Все учебные годы" };
+}
+
+function gradeSourceMarks(source) {
+  if (source === "schedule") {
+    const prefix = group().id + "@";
+    return Object.entries(store.days).flatMap(([key, slots]) => key.startsWith(prefix) ? slots.flatMap(
+      ({ grade, name, teacher, free }) => !free && /^[2-5]$/.test(grade) ?
+        [{ subject: name, teacher, value: Number(grade), label: grade, date: key.slice(prefix.length) }] : []) : []);
+  }
+  const book = source === "imported" ? store.importedGrades : store.mmisGrades;
+  return (book?.subjects ?? []).flatMap(({ subject, teacher, marks }) =>
+    marks.map((mark) => ({ ...mark, subject, teacher: mark.teacher || teacher })));
+}
+
+// Lesson marks in the period without exams and credits; all time adds the archived school years.
+function journalReport(period) {
+  const history = store.journalHistory ?? {};
+  const marks = (store.mmisJournal?.marks ?? []).filter((mark) => (mark.attendance || isClassGrade(mark)) &&
+    (period.from ? inPeriod(mark.date, period) : !Object.hasOwn(history, schoolYearOf(mark.date))));
+  return gradeReport(marks, period.from ? [] : Object.values(history));
+}
+
+function plannedSubjects(period) {
+  const names = new Map();
+  if (!period.from) return names;
+  const add = (name) => {
+    for (const part of name.split(/\s+\/\s+/)) {
+      const label = (scheduledControl(part)?.name || part).trim();
+      const key = label && subjectKey(label);
+      if (key && !names.has(key)) names.set(key, label);
+    }
+  };
+  const id = group().id;
+  for (const [day, slots] of Object.entries(id === mmisGroupId ? store.mmisSchedule?.days ?? {} : {}))
+    if (inPeriod(day, period)) for (const lesson of slots) if (!lesson.free) add(lesson.name);
+  const prefix = id + "@";
+  for (const [key, slots] of Object.entries(store.days))
+    if (key.startsWith(prefix) && inPeriod(key.slice(prefix.length), period))
+      for (const lesson of slots) if (!lesson.free) add(lesson.name);
+  return names;
+}
+
+// The profile shows lesson marks from the MMIS journal. Without them it falls back to the
+// timetable, imported grades and then the gradebook, so an average appears whenever marks exist.
+function profileGrades(period) {
+  if (!profileReports.has(store)) profileReports.set(store, new Map());
+  const cache = profileReports.get(store);
+  const cacheKey = period.kind + ":" + (period.from ?? "") + ":" + group().id;
+  if (cache.has(cacheKey)) return cache.get(cacheKey);
+  let result = { source: "journal", report: journalReport(period) };
+  if (!result.report.count) {
+    for (const source of ["schedule", "imported", "gradebook"]) {
+      const report = gradeReport(gradeSourceMarks(source).filter((mark) => inPeriod(mark.date, period)));
+      if (report.count) {
+        result = { source, report };
+        break;
+      }
+    }
+  }
+  if (result.source === "journal" && store.mmisJournal) {
+    const known = result.report.subjects.map(({ key }) => key);
+    for (const [key, name] of plannedSubjects(period)) {
+      if (known.some((item) => item === key || item.startsWith(key + " ") || key.startsWith(item + " "))) continue;
+      result.report.subjects.push({ key, name, marks: [], absences: 0, count: 0, sum: 0, average: null, planned: true });
+    }
+  }
+  cache.set(cacheKey, result);
+  return result;
+}
+
+const averageSources = {
+  journal: "Журнал ММИС · оценки за занятия", schedule: "Оценки из расписания",
+  imported: "Импортированные оценки", gradebook: "Зачётная книжка ММИС",
+};
+
+function subjectHint(subject) {
+  if (!subject.count) return subject.planned ? "В расписании, оценок пока нет" : "Оценок пока нет";
+  const target = nextGradeTarget(subject.average);
+  if (target === null) return "Выходит «5»";
+  const fives = marksNeeded(subject, 5, target);
+  const fours = target < 4 ? marksNeeded(subject, 4, target) : null;
+  const options = [fives ? `+${gradeCount(fives, 5)}` : "", fours ? `+${gradeCount(fours, 4)}` : ""].filter(Boolean);
+  return `До «${expectedGrade(target)}» · ${options.join(" или ")}`;
+}
+
+function subjectCard(subject) {
+  const tone = toneFor(subject.average);
+  const final = expectedGrade(subject.average);
+  const chips = [...subject.marks].sort((a, b) => (a.date || "").localeCompare(b.date || "")).slice(-12)
+    .map((mark) => `<span class="mark-chip g${Math.round(markLabelValue(mark))}">${esc(mark.label || mark.value)}</span>`).join("");
+  const meta = [
+    subject.count ? `${subject.count} ${plural(subject.count, "оценка", "оценки", "оценок")}` : "",
+    subject.absences ? `${subject.absences} проп.` : "",
+    final ? `выходит «${final}»` : "",
+    subject.archived ? "с архивом" : "",
+  ].filter(Boolean).join(" · ");
+  const progress = Number.isFinite(subject.average) ? Math.round((subject.average - 2) / 3 * 100) : 0;
+  const body = `<span class="subject-card-head"><strong>${esc(subject.name)}</strong>
+      <span class="subject-average ${tone}">${averageText(subject.average)}</span></span>
+    <span class="subject-progress ${tone}" aria-hidden="true"><i style="width:${progress}%"></i></span>
+    ${chips ? `<span class="mark-chips" aria-label="Последние оценки">${chips}</span>` : ""}
+    <small class="subject-hint">${esc(subjectHint(subject))}</small>
+    ${meta ? `<small class="muted">${esc(meta)}</small>` : ""}`;
+  return subject.marks.length || subject.planned
+    ? `<button type="button" class="subject-card glass" data-action="subjectGrades" data-subject="${esc(subject.name)}" aria-haspopup="dialog">${body}</button>`
+    : `<div class="subject-card glass">${body}</div>`;
+}
+
+function markLabelValue(mark) {
+  const values = [mark.value, ...String(mark.label ?? "").match(/[2-5]/gu) ?? []].map(Number).filter((value) => value >= 2 && value <= 5);
+  return values.length ? values[0] : 0;
+}
+
+const subjectFilters = { all: "Все", risk: "Ниже 3,50", top: "На 5", empty: "Без оценок" };
+const subjectSorts = { low: "Сначала низкий балл", high: "Сначала высокий балл", name: "По алфавиту" };
+
+function drawSubjectCards(subjects) {
+  const list = $("#subject-cards");
+  if (!list) return;
+  const words = subjectKey(profileQuery).split(" ").filter(Boolean);
+  const visible = subjects.filter((subject) => {
+    if (words.length && !words.every((word) => subject.key.includes(word))) return false;
+    if (profileFilter === "risk") return subject.count > 0 && expectedGrade(subject.average) < 4;
+    if (profileFilter === "top") return subject.count > 0 && expectedGrade(subject.average) === 5;
+    if (profileFilter === "empty") return !subject.count;
+    return true;
+  });
+  const byName = (a, b) => a.name.localeCompare(b.name, "ru");
+  visible.sort((a, b) => profileSort === "name" ? byName(a, b) :
+    (!a.count - !b.count) || (profileSort === "high" ? b.average - a.average : a.average - b.average) || byName(a, b));
+  list.innerHTML = visible.length ? visible.map(subjectCard).join("") :
+    `<p class="note">${subjects.length ? "Под этот фильтр предметов нет." : "Предметы появятся вместе с оценками."}</p>`;
+  for (const button of document.querySelectorAll("[data-subject-filter]")) {
+    const count = button.dataset.subjectFilter === "all" ? subjects.length :
+      subjects.filter((subject) => button.dataset.subjectFilter === "empty" ? !subject.count : subject.count > 0 &&
+        (button.dataset.subjectFilter === "risk" ? expectedGrade(subject.average) < 4 : expectedGrade(subject.average) === 5)).length;
+    button.setAttribute("aria-pressed", String(button.dataset.subjectFilter === profileFilter));
+    button.querySelector("small").textContent = count;
+  }
+}
+
+function gradeDistribution(report) {
+  const counts = [5, 4, 3, 2].map((value) => [value, report.distribution[value]]);
+  const total = counts.reduce((sum, [, count]) => sum + count, 0);
+  if (!total) return "";
+  const percent = (count) => Math.round(100 * count / total);
+  const label = counts.map(([value, count]) => `${gradeCount(count, value)} (${percent(count)}%)`).join(", ");
+  return `<section class="grade-distribution glass" aria-label="Распределение оценок">
+    <div class="grade-bar" role="img" aria-label="${esc(label)}">${counts.map(([value, count]) => count ?
+      `<span class="g${value}" style="flex:${count}"></span>` : "").join("")}</div>
+    <ul class="grade-legend">${counts.map(([value, count]) =>
+      `<li><i class="g${value}" aria-hidden="true"></i>${value} · <strong>${count}</strong> <small class="muted">${percent(count)}%</small></li>`).join("")}</ul>
+    ${total !== report.count ? '<small class="muted">Без распределения для части архива. Обнови профиль позже.</small>' : ""}
+  </section>`;
 }
 
 function renderProfile() {
   const session = currentMmisSession;
   const attendance = store.mmisJournal;
   refreshJournalHistory(session);
-  const stats = attendanceStats(attendance);
+  const period = profilePeriod();
+  const { source, report } = profileGrades(period);
+  const stats = attendanceStats(attendance, period.from ? period : undefined);
   const imported = !session?.connected && !store.mmisGrades ? store.importedGrades : null;
   const gradebook = store.mmisGrades || imported;
   const gradebookMarks = (gradebook?.subjects ?? []).flatMap(({ subject, teacher, marks }) =>
@@ -658,35 +872,66 @@ function renderProfile() {
   const marks = gradebookMarks.length ? gradebookMarks : lessonMarks;
   const marksTitle = imported ? "Импортированные оценки" : lessonMarks.length ? "Оценки за занятия" : "Зачётная книжка";
   const history = store.journalHistory ?? {};
-  const journalMarks = (attendance?.marks ?? []).filter(({ date }) =>
-    !history[Number(date.slice(0, 4)) - (date.slice(5, 7) < "09" ? 1 : 0)]?.count);
-  const averageTotals = classGradeTotals(journalMarks);
-  for (const { count, sum } of Object.values(history)) {
-    averageTotals.count += count;
-    averageTotals.sum += sum;
-  }
-  const average = averageTotals.count ? averageTotals.sum / averageTotals.count : null;
-  const partialAverage = attendance?.complete === false || Object.values(history).some(({ complete }) => !complete);
-  const averageSource = averageTotals.count ? `Оценок за занятия · ${averageTotals.count}${partialAverage ? " · неполные данные" : ""}` :
-    "Нет оценок за занятия";
+  const allTime = period.kind === "all";
+  const archiveLoading = allTime && source === "journal" && Boolean(loadingJournalHistory);
+  const partial = source === "journal" && (attendance?.complete === false ||
+    (allTime && Object.values(history).some(({ complete }) => !complete)));
+  const graded = report.subjects.filter(({ count }) => count).length;
+  const official = session?.connected ? store.mmisAverage?.value ?? null : null;
+  const averageNote = report.count ? [
+    `${report.count} ${plural(report.count, "оценка", "оценки", "оценок")}`,
+    graded > 1 ? `по предметам ${averageText(report.subjectAverage)}` : "",
+    official !== null ? `ММИС ${averageText(official)}` : "",
+    !partial ? "" : Number.isInteger(attendance?.loaded) && Number.isInteger(attendance?.total) && !attendance.complete
+      ? `журналов ${attendance.loaded} из ${attendance.total}` : "неполные данные",
+  ].filter(Boolean).join(" · ") : archiveLoading ? "Загружаю архив журнала…" :
+    source === "journal" && attendance ? "Оценок за занятия пока нет" : "Оценок пока нет";
+  const final = expectedGrade(report.average);
+  const gradebookAverage = store.mmisGrades?.average ?? null;
+  const explanation = [
+    `${averageSources[source]}${source === "journal" && allTime && Object.keys(history).length ? " и архив прошлых лет" : ""}.`,
+    report.count ? `${numberText(report.sum, 2)} ÷ ${report.count} = ${numberText(report.average, 4)}.` : "",
+    source === "journal" ? "Экзамены, зачёты и пропуски не входят. Две оценки в одной клетке, например «5/4», считаются отдельно." : "",
+    final ? `При округлении выходит «${final}».` : "",
+    official !== null ? `Показатель ММИС · ${averageText(official)}.` : "",
+    gradebookAverage !== null ? `Средний по зачётке · ${averageText(gradebookAverage)}.` : "",
+  ].filter(Boolean);
   const metric = (name, value, note = "") => `<div class="profile-metric glass"><dt>${name}${note ? `<small class="muted metric-note">${note}</small>` : ""}</dt><dd>${value}</dd></div>`;
   const subjects = [...new Set(marks.map(({ subject }) => subject))].sort((a, b) => a.localeCompare(b, "ru"));
   if (!subjects.includes(profileSubject)) profileSubject = "";
   const canRefresh = session?.connected && session.grades;
-  const absenceNote = stats?.total ? `${stats.missed} из ${stats.total} ч${attendance.complete ? "" : " по доступным данным"}` : "";
+  const absenceNote = stats?.total ? `${stats.missed} из ${stats.total} ч${attendance.complete ? "" : " по доступным данным"}${allTime ? " · этот учебный год" : ""}` : "";
   const status = profileRefresh ? "Обновляю зачётку…" : session?.expired
     ? "Войди снова, чтобы обновить данные." : profileGradeNotice || (gradebookMarks.length ? "" : gradebook
       ? "В зачётке пока нет оценок." : canRefresh ? "Зачётка ещё не загружена." : session?.connected
         ? "ММИС пока не предоставил зачётку." : "Войди в ММИС, чтобы открыть зачётку.");
+  const explainOpen = main.querySelector(".average-explain")?.open;
   main.innerHTML = `
+    <div class="profile-periods glass" role="group" aria-label="Период">${Object.entries(profilePeriods).map(([kind, label]) =>
+      `<button type="button" data-period="${kind}" aria-pressed="${kind === period.kind}">${label}</button>`).join("")}</div>
+    <p class="note profile-period-caption">${esc(period.caption)}</p>
     <dl class="profile-metrics">
-      ${metric("Средний за занятия", average === null ? "—" : numberText(average, 2),
-        averageSource)}
+      <div class="profile-metric profile-average glass"><dt>Средний балл<small class="muted metric-note">${esc(averageNote)}</small></dt>
+        <dd><span class="average-value">${averageText(report.average)}</span>${final ? `<small class="final-grade ${toneFor(report.average)}" title="Итог при округлении">выходит «${final}»</small>` : ""}</dd></div>
       ${metric("Пропуски", stats?.total ? numberText(100 * stats.missed / stats.total) + "%" : "—", absenceNote)}
       ${metric("Наряды", stats?.total ? stats.duties : "—", "Дни с отметкой Д")}
     </dl>
+    <details class="average-explain"${explainOpen ? " open" : ""}><summary>Как считается средний балл</summary>
+      ${explanation.map((line) => `<p>${esc(line)}</p>`).join("")}</details>
     ${stats?.missed ? `<p class="note attendance-breakdown">Часы пропусков · Д ${stats.breakdown.duty} · ОК ${stats.breakdown.ok} · СО ${stats.breakdown.so}${stats.breakdown.other ? ` · другие ${stats.breakdown.other}` : ""}</p>` : ""}
-    ${profileSemesterStats(attendance)}
+    ${gradeDistribution(report)}
+    ${report.subjects.length ? `<section class="profile-subjects" aria-labelledby="profile-subjects-title">
+      <div class="bar"><h2 id="profile-subjects-title">Предметы</h2>
+        <small class="muted">${graded} из ${report.subjects.length} с оценками</small></div>
+      ${report.subjects.length > 5 ? `<input class="input subject-search" id="subject-search" type="search" placeholder="Найти предмет" aria-label="Найти предмет" value="${esc(profileQuery)}" autocomplete="off">` : ""}
+      <div class="subject-tools">
+        <div class="subject-filters" role="group" aria-label="Фильтр предметов">${Object.entries(subjectFilters).map(([id, label]) =>
+          `<button type="button" class="chip" data-subject-filter="${id}" aria-pressed="false">${label} <small></small></button>`).join("")}</div>
+        <select class="input subject-sort" id="subject-sort" aria-label="Порядок предметов">${Object.entries(subjectSorts).map(([id, label]) =>
+          `<option value="${id}">${label}</option>`).join("")}</select>
+      </div>
+      <div class="subject-cards" id="subject-cards"></div>
+    </section>` : ""}
     <button class="secondary study-entry" type="button" data-action="studyChat" aria-haspopup="dialog">${icon("book")} Помощник Diary</button>
     <section class="profile-grades" aria-labelledby="profile-grades-title">
       <div class="bar"><h2 id="profile-grades-title">${marksTitle}</h2>
@@ -742,10 +987,37 @@ function renderProfile() {
     refresh.disabled = Boolean(profileRefresh);
     refresh.onclick = () => refreshProfileGradebook(session);
   }
+  if (!report.subjects.length) return;
+  drawSubjectCards(report.subjects);
+  const sort = $("#subject-sort");
+  sort.value = profileSort;
+  sort.onchange = () => {
+    profileSort = sort.value;
+    drawSubjectCards(report.subjects);
+  };
+  const search = $("#subject-search");
+  let searchFrame = 0;
+  if (search) search.oninput = () => {
+    profileQuery = search.value;
+    if (searchFrame) return;
+    searchFrame = requestAnimationFrame(() => {
+      searchFrame = 0;
+      if (search.isConnected) drawSubjectCards(report.subjects);
+    });
+  };
+}
+
+function selectProfilePeriod(kind) {
+  if (!Object.hasOwn(profilePeriods, kind) || kind === store.profilePeriod) return;
+  const next = { ...store, profilePeriod: kind };
+  store = save(next) ? next : { ...store, profilePeriod: kind };
+  renderProfile();
+  document.querySelector(`[data-period="${kind}"]`)?.focus();
 }
 
 async function refreshProfileGradebook(session) {
   if (canReadJournal(session)) refreshMmisJournal(session).catch(() => {});
+  if (session.profileAverage) refreshMmisAverage(session).catch(() => {});
   const request = refreshMmisGrades(session);
   profileRefresh = request;
   $("#profile-grade-refresh").disabled = true;
@@ -908,6 +1180,10 @@ function activateMmisSession(session) {
     : localKey;
   const gradesChanged = session.grades !== currentMmisSession?.grades;
   const accountChanged = nextKey !== storageKey;
+  if (accountChanged || !session.profileAverage) {
+    pendingMmisAverage?.controller.abort();
+    pendingMmisAverage = undefined;
+  }
   if (accountChanged || (gradesChanged && !session.grades)) {
     loadingJournalHistory?.abort();
     loadingJournalHistory = undefined;
@@ -999,6 +1275,7 @@ function refreshMmisData(session) {
     automaticRefreshAt.set(section, now);
     fetchLatest(session).catch(() => {});
   }
+  if (session.profileAverage && !session.expired) refresh("average", store.mmisAverage, 30, refreshMmisAverage);
   if (!directMmis && !session.schedule) {
     if (session.grades) refreshAutomaticGradebook(session);
     return;
@@ -1020,12 +1297,6 @@ async function refreshAutomaticGradebook(session) {
     profileGradeNotice = "ММИС не отдал зачётку. Попробуй обновить её ещё раз.";
     updateMmisScreen("grades");
   }
-}
-
-function subjectKey(value) {
-  return value.toLowerCase().replaceAll("ё", "е")
-    .replace(/^(лек(?:ция)?|пр(?:актика)?|лаб(?:ораторная)?|сем(?:инар)?)\.?\s+/u, "")
-    .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
 function journalForDay(date, lessons) {
@@ -1071,6 +1342,12 @@ function journalForDay(date, lessons) {
 function journalSnapshot(data, at) {
   if (!Array.isArray(data.marks) || data.marks.length > 5000)
     throw new Error("ММИС вернул журнал в неизвестном формате.");
+  // Thousands of marks share a few hundred dates, so each date is parsed once per snapshot.
+  const checkedDates = new Map();
+  const validDate = (day) => {
+    if (!checkedDates.has(day)) checkedDates.set(day, isDayKey(day));
+    return checkedDates.get(day);
+  };
   const marks = data.marks.map((row) => {
     const options = [["subject", 100], ["teacher", 100], ["kind", 80], ["label", 40]];
     const clean = {};
@@ -1079,8 +1356,7 @@ function journalSnapshot(data, at) {
         throw new Error("ММИС вернул неизвестную запись журнала.");
       clean[field] = row[field].trim();
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date) ||
-        daykey(new Date(row.date + "T12:00:00")) !== row.date || !clean.subject || !clean.label)
+    if (!validDate(row.date) || !clean.subject || !clean.label)
       throw new Error("ММИС вернул неизвестную запись журнала.");
     const attendance = row.attendance === true || /^(Д|D|[ОO][КK]|[СC][ОO])$/iu.test(clean.label);
     const value = Number.isFinite(row.value) ? row.value : /^[2-5]$/.test(clean.label) ? +clean.label : null;
@@ -1099,7 +1375,7 @@ function journalSnapshot(data, at) {
     if (entries.length > limit) throw new Error("ММИС вернул неизвестные данные о посещаемости.");
     snapshot[key] = {};
     for (const [date, counts] of entries) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || daykey(new Date(date + "T12:00:00")) !== date || !counts)
+      if (!validDate(date) || !counts)
         throw new Error("ММИС вернул неизвестный день посещаемости.");
       const { total, duty = 0, ok = 0, so = 0, other = 0 } = counts;
       if (![total, duty, ok, so, other].every((count) => Number.isInteger(count) && count >= 0) ||
@@ -1138,8 +1414,9 @@ function isClassGrade(mark) {
     !scheduledControl(mark.label || "");
 }
 
-function classGradeTotals(marks) {
-  return gradeStats(marks.filter(isClassGrade));
+function archiveYear(marks, year) {
+  return archiveSummary(marks.filter((mark) => (mark.attendance || isClassGrade(mark)) &&
+    mark.date >= `${year}-09-01` && mark.date < `${year + 1}-09-01`));
 }
 
 function refreshJournalHistory(session) {
@@ -1149,7 +1426,9 @@ function refreshJournalHistory(session) {
   const years = [1, 2, 3, 4].map((offset) => year - offset).filter((value) => {
     const saved = store.journalHistory?.[value];
     const attempted = automaticRefreshAt.get("journal-" + value) ?? -Infinity;
-    return now - (Date.parse(saved?.at) || 0) >= 7 * 86400_000 && now - attempted >= 15 * 60_000;
+    // Records without subject totals come from older versions and are fetched once again.
+    const stale = saved?.v !== 2 || now - (Date.parse(saved.at) || 0) >= 7 * 86400_000;
+    return stale && now - attempted >= 15 * 60_000;
   });
   if (!years.length) return;
   const controller = new AbortController();
@@ -1171,11 +1450,11 @@ function refreshJournalHistory(session) {
         const at = new Date().toISOString();
         const { marks, complete } = journalSnapshot(await response.json(), at);
         if (controller.signal.aborted || storageKey !== accountKey) break;
-        const totals = classGradeTotals(marks.filter(({ date }) => date >= `${year}-09-01` && date < `${year + 1}-09-01`));
+        const record = archiveYear(marks, year);
         if (!complete && store.journalHistory?.[year]?.complete) continue;
         const next = {
           ...store,
-          journalHistory: { ...store.journalHistory, [year]: { count: totals.count, sum: totals.sum, complete, at } },
+          journalHistory: { ...store.journalHistory, [year]: { ...record, complete, at, v: 2 } },
         };
         if (save(next)) {
           store = next;
@@ -1219,10 +1498,11 @@ async function fetchMmisJournal(session, signal) {
   const next = { ...store, mmisJournal: latest };
   if (previous?.marks?.length && schoolYearStart(new Date(previous.at)) < boundary) {
     const year = Number(schoolYearStart(new Date(previous.at)).slice(0, 4));
-    if (!store.journalHistory?.[year]?.count) {
-      const { count, sum } = classGradeTotals(previous.marks.filter(({ date }) =>
-        date >= `${year}-09-01` && date < `${year + 1}-09-01`));
-      next.journalHistory = { ...store.journalHistory, [year]: { count, sum, complete: previous.complete, at: previous.at } };
+    if (store.journalHistory?.[year]?.v !== 2) {
+      next.journalHistory = {
+        ...store.journalHistory,
+        [year]: { ...archiveYear(previous.marks, year), complete: previous.complete, at: previous.at, v: 2 },
+      };
     }
   }
   if (save(next)) {
@@ -1336,6 +1616,32 @@ async function fetchMmisSchedule(session, signal) {
   store = next;
   updateMmisScreen("schedule");
   return true;
+}
+
+// The official MMIS profile figure is shown next to the Diary calculation for comparison.
+function refreshMmisAverage(session) {
+  if (pendingMmisAverage) return pendingMmisAverage.promise;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  const promise = fetchMmisAverage(session, controller.signal).finally(() => {
+    clearTimeout(timer);
+    if (pendingMmisAverage?.promise === promise) pendingMmisAverage = undefined;
+  });
+  pendingMmisAverage = { controller, promise };
+  return promise;
+}
+
+async function fetchMmisAverage(session, signal) {
+  const accountKey = "diary.mmis.v1." + session.scope;
+  const response = await fetch("/api/mmis/average", { cache: "no-store", signal });
+  if (!response.ok || response.headers.get("X-Diary-Account") !== session.scope) return;
+  const { average } = await response.json();
+  if (signal.aborted || storageKey !== accountKey) return;
+  const next = { ...store, mmisAverage: { at: new Date().toISOString(), value: normalizeGradeAverage(average) } };
+  if (save(next)) {
+    store = next;
+    updateMmisScreen("grades");
+  }
 }
 
 function refreshMmisGrades(session) {
@@ -1621,7 +1927,13 @@ const subjectAverage = new Intl.NumberFormat("ru-RU", {
 });
 const studyTargets = [3, 3.5, 4, 4.5, 5];
 
+// The store object is replaced on every change, so it is a safe cache key.
 function subjectGradeSources() {
+  if (!gradeSourceCache.has(store)) gradeSourceCache.set(store, collectSubjectGrades());
+  return gradeSourceCache.get(store);
+}
+
+function collectSubjectGrades() {
   const subjects = new Map();
   const addMark = (subject, source, mark) => {
     const key = subjectKey(subject);
@@ -1731,7 +2043,11 @@ function subjectGradesDialog(name) {
     const sources = Object.keys(gradeSourceNames).filter((key) => subject.sources[key]);
     source = sources.includes(selectedSource) ? selectedSource : sources[0] || "";
     const marks = [...(subject.sources[source] || [])].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-    const stats = gradeStats(marks);
+    // A final grade is set per semester, so the journal forecast uses the current semester.
+    const termMarks = source === "journal" ? marks.filter((mark) => inPeriod(mark.date, currentSemester())) : marks;
+    const stats = gradeStats(termMarks);
+    const yearStats = source === "journal" ? gradeStats(marks) : null;
+    const final = expectedGrade(stats.average);
     const partial = source === "journal" && store.mmisJournal?.complete === false;
     const rows = marks.slice(0, 100).map((mark) => {
       const date = mark.date ? fmt(new Date(mark.date + "T12:00:00"), { day: "numeric", month: "short", year: "numeric" }) : "";
@@ -1742,12 +2058,14 @@ function subjectGradesDialog(name) {
       ${sources.length > 1 ? `<select class="input" id="study-source" aria-label="Источник оценок">${choices(sources.map((key) => gradeSourceNames[key]))}</select>` : ""}
       ${subjectScheduleText(subject.name)}
       ${source ? `<div class="study-summary glass">
-        <div><small>Средний балл</small><strong>${stats.average === null ? "—" : subjectAverage.format(stats.average)}</strong></div>
-        <small>${sources.length === 1 ? gradeSourceNames[source] + "<br>" : ""}Числовых оценок · ${stats.count}${partial ? "<br>Неполные данные" : ""}</small>
+        <div><small>${yearStats ? "Средний за семестр" : "Средний балл"}</small><strong>${averageText(stats.average)}</strong>
+          ${final ? `<small class="final-grade ${toneFor(stats.average)}">выходит «${final}»</small>` : ""}</div>
+        <small>${sources.length === 1 ? gradeSourceNames[source] + "<br>" : ""}Числовых оценок · ${stats.count}${yearStats ?
+          `<br>За учебный год · ${averageText(yearStats.average)} (${yearStats.count})` : ""}${partial ? "<br>Неполные данные" : ""}</small>
       </div>` : '<p class="note">Оценок по предмету пока нет.</p>'}
       ${source === "gradebook" ? '<p class="note">Для прогноза нужны текущие оценки.</p>' : source ? `
         <section class="study-forecast" aria-labelledby="study-goal-title">
-          <div class="bar"><h3 id="study-goal-title">До среднего балла</h3>
+          <div class="bar"><h3 id="study-goal-title">${yearStats ? "До среднего за семестр" : "До среднего балла"}</h3>
           <select class="input" id="study-goal" aria-label="Целевой средний балл">
             ${studyTargets.map((value) => `<option value="${value}" ${value === target ? "selected" : ""}>${subjectAverage.format(value)}</option>`).join("")}
           </select></div>
@@ -1859,11 +2177,13 @@ function studyChatDialog(initial, initialSource, initialTarget = 4, back) {
     const preferred = subject.name === initial?.name ? initialSource : undefined;
     const source = preferred && preferred !== "gradebook" ? preferred :
       ["journal", "schedule", "imported", "gradebook"].find((key) => subject.sources[key]);
-    const marks = [...(subject.sources[source] || [])].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-    if (!marks.length) return `По предмету «${subject.name}» пока нет оценок.`;
+    const allMarks = [...(subject.sources[source] || [])].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    if (!allMarks.length) return `По предмету «${subject.name}» пока нет оценок.`;
+    const marks = source === "journal" ? allMarks.filter((mark) => inPeriod(mark.date, currentSemester())) : allMarks;
     const stats = gradeStats(marks);
-    const average = stats.average === null ? "Цифровых оценок ещё нет." : `Средний балл ${subjectAverage.format(stats.average)}. Числовых оценок: ${stats.count}.`;
-    const label = `${subject.name} · ${gradeSourceNames[source]}.\n`;
+    const average = stats.average === null ? source === "journal" ? "В этом семестре числовых оценок ещё нет." : "Цифровых оценок ещё нет." :
+      `Средний балл ${subjectAverage.format(stats.average)}, выходит «${expectedGrade(stats.average)}». Числовых оценок: ${stats.count}.`;
+    const label = `${subject.name} · ${gradeSourceNames[source]}${source === "journal" ? " · текущий семестр" : ""}.\n`;
     const goal = question.match(/(?:до|цель|балл)\s*[:=]?\s*(-?\d+(?:[.,]\d+)?)/iu);
     const kind = goal ? question.replace(goal[0], "") : question;
     const asksFours = /(?:четв[её]рок|четв[её]рки|четв[её]рку|(?:^|\s)4(?:\s|$))/iu.test(kind);
@@ -2407,6 +2727,7 @@ function validateBackup(text) {
   clean.group = ids.has(d.group) ? migrateId(d.group) : clean.groups[0].id;
   for (const k of ["dark", "motion", "glass", "windows"])
     if (typeof d[k] === "boolean") clean[k] = d[k];
+  if (Object.hasOwn(profilePeriods, d.profilePeriod)) clean.profilePeriod = d.profilePeriod;
   const entries = Object.entries(d.days);
   if (entries.length > 15000) throw Error("Слишком много дней");
   for (const [k, v] of entries) {
@@ -2474,13 +2795,17 @@ function validateBackup(text) {
       };
     }
   }
-  const history = Object.entries(d.journalHistory ?? {}).filter(([year, record]) => /^\d{4}$/.test(year) &&
-    record && Number.isInteger(record.count) && record.count >= 0 && record.count <= 5000 &&
-    Number.isFinite(record.sum) && record.sum >= 2 * record.count && record.sum <= 5 * record.count &&
-    typeof record.at === "string" && Number.isFinite(Date.parse(record.at)));
+  const history = Object.entries(d.journalHistory ?? {}).flatMap(([year, record]) => {
+    const totals = /^\d{4}$/.test(year) && typeof record?.at === "string" && Number.isFinite(Date.parse(record.at)) &&
+      validArchiveRecord(record);
+    return totals ? [[year, { ...totals, complete: record.complete === true, at: record.at,
+      ...(record.v === 2 && totals.distribution ? { v: 2 } : {}) }]] : [];
+  });
   if (history.length) {
     clean.journalHistory = Object.fromEntries(history.sort(([a], [b]) => b.localeCompare(a)).slice(0, 12));
   }
+  if (typeof d.mmisAverage?.at === "string" && Number.isFinite(Date.parse(d.mmisAverage.at)))
+    clean.mmisAverage = { at: d.mmisAverage.at, value: normalizeGradeAverage(d.mmisAverage.value) };
   if (ids.has(mmisGroupId) && typeof d.mmisSchedule?.at === "string" &&
       !isNaN(Date.parse(d.mmisSchedule.at)) && d.mmisSchedule.days &&
       typeof d.mmisSchedule.days === "object" && !Array.isArray(d.mmisSchedule.days)) {
@@ -2683,6 +3008,15 @@ document.addEventListener("click", (e) => {
     const item = scheduleCatalogs.get(searchKind)?.items?.find((row) =>
       String(row.id) === d.scheduleId && row.source === d.scheduleSource);
     if (item) openFoundSchedule(item);
+    return;
+  }
+  if (d.period) {
+    selectProfilePeriod(d.period);
+    return;
+  }
+  if (d.subjectFilter && Object.hasOwn(subjectFilters, d.subjectFilter)) {
+    profileFilter = profileFilter === d.subjectFilter ? "all" : d.subjectFilter;
+    drawSubjectCards(profileGrades(profilePeriod()).report.subjects);
     return;
   }
   if (d.toggle) {

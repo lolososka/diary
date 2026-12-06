@@ -337,7 +337,9 @@ public final class DiaryActivity extends Activity {
             case "app.js":
             case "college-groups.js":
             case "sync.js":
-            case "grades.js": return "text/javascript";
+            case "grades.js":
+            case "grade-report.js":
+            case "schedule.js": return "text/javascript";
             case "style.css": return "text/css";
             case "manifest.webmanifest": return "application/manifest+json";
             case "assets/icons.svg":

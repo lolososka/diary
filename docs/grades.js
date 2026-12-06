@@ -14,26 +14,7 @@ export function normalizeGradeAverage(value) {
   return Number.isFinite(score) && score >= 1 && score <= 5 ? score : null;
 }
 
-export function gradeStats(marks) {
-  let count = 0;
-  let sum = 0;
-  for (const { value, attendance } of marks) {
-    if (attendance || !Number.isFinite(value) || value < 2 || value > 5) continue;
-    count++;
-    sum += value;
-  }
-  return { count, sum, average: count ? sum / count : null };
-}
-
-export function marksNeeded({ count, sum }, value, target) {
-  if (!count) return value >= target ? 1 : null;
-  const deficit = target * count - sum;
-  const tolerance = Number.EPSILON * Math.max(sum, target * count) * 8;
-  if (deficit <= tolerance) return 0;
-  if (value <= target) return null;
-  const needed = (deficit - tolerance) / (value - target);
-  return Math.max(1, Math.ceil(needed));
-}
+export { gradeStats, marksNeeded } from "./grade-report.js";
 
 export function normalizeGrades(subjects) {
   if (!Array.isArray(subjects) || subjects.length > 200)
