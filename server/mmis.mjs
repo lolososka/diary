@@ -17,6 +17,9 @@ const APK_RESULT_TTL = 120;
 const MAX_ACTIVE = 2000;
 const MAX_EXPORT = 2_000_000;
 const MAX_LOGS = 200;
+const CATALOG_TTL = 6 * 60 * 60 * 1000;
+const catalogTypes = { group: "Group", teacher: "Teacher", room: "Aud" };
+const viewTypes = { group: "Group", teacher: "Teacher", prepod: "PrepodLine", room: "AudLine" };
 const monitored = new Map([
   ["/api/mmis/grades", "gradebook"], ["/api/mmis/schedule", "schedule"], ["/api/mmis/average", "average"],
   ["/api/mmis/journal", "attendance"],
@@ -353,6 +356,26 @@ function mmisSchedule(result) {
   return { group, lessons, ...(calendarEvents.length ? { calendarEvents } : {}) };
 }
 
+// The public MMIS lists of groups, teachers and rooms, in the shape the Android app uses.
+function mmisCatalog(result, kind) {
+  const rows = result?.data;
+  if (result?.state !== 1 || !Array.isArray(rows) || rows.length > 2000)
+    throw new Error("MMIS did not return a schedule list.");
+  const field = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
+  const items = [];
+  for (const row of rows) {
+    const id = Number(row?.id);
+    const name = field(row?.name, 100);
+    if (!Number.isInteger(id) || id === 0 || Math.abs(id) > 2147483647 || !name) continue;
+    const source = kind === "teacher" && row.idFromRasp === true ? "prepod" : kind;
+    const course = Number(row.kurs);
+    const detail = kind !== "group" ? "" : [field(row.facul, 40),
+      Number.isInteger(course) && course > 0 && course < 10 ? course + " курс" : ""].filter(Boolean).join(" · ");
+    items.push({ id, name, source, ...(detail ? { detail } : {}) });
+  }
+  return items;
+}
+
 async function fetchUpstream(address, accept, accessToken) {
   const headers = { Accept: accept };
   if (accessToken) headers.Authorization = "Bearer " + accessToken;
@@ -424,6 +447,28 @@ export function createDiaryServer(settings) {
   const events = [];
   const totals = { logins: 0, requests: 0, errors: 0 };
   const startedAt = new Date().toISOString();
+  const catalogs = new Map();
+  // The lists are public and change rarely, so one copy serves everyone for a few hours.
+  function scheduleCatalog(provider, kind) {
+    const year = journalYear();
+    const cached = catalogs.get(kind);
+    if (cached?.year === year && cached.expiresAt > Date.now()) return cached.items;
+    const items = (async () => {
+      const url = new URL(`/api/rasp${catalogTypes[kind]}list`, provider.origin);
+      url.searchParams.set("year", `${year}-${year + 1}`);
+      const response = await fetchUpstream(url, "application/json");
+      if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") || "")) {
+        await response.body?.cancel();
+        throw new Error("MMIS schedule list unavailable.");
+      }
+      return mmisCatalog(JSON.parse((await boundedBody(response, 1_000_000)).toString("utf8")), kind);
+    })();
+    catalogs.set(kind, { year, expiresAt: Date.now() + CATALOG_TTL, items });
+    items.catch(() => {
+      if (catalogs.get(kind)?.items === items) catalogs.delete(kind);
+    });
+    return items;
+  }
   function recordEvent(kind, status, elapsed) {
     events.push({ kind, status, ms: Math.round(elapsed), at: new Date().toISOString() });
     if (events.length > MAX_LOGS) events.shift();
@@ -875,6 +920,51 @@ export function createDiaryServer(settings) {
         return json(res, 200, { name: studentText(user.fullName, 120), group: studentText(user.group, 40) });
       }
 
+      const catalog = /^\/api\/mmis\/catalog\/(group|teacher|room)$/.exec(pathname);
+      if (catalog && method === "GET") {
+        const provider = cfg.providers.get("eatk");
+        if (provider?.mode !== "password") return reply(res, 404, "Источник не подключён.");
+        const items = await scheduleCatalog(provider, catalog[1]);
+        res.setHeader("Cache-Control", "private, max-age=3600");
+        return json(res, 200, { items });
+      }
+
+      // Any group's, teacher's or room's timetable, read with the student's own MMIS session.
+      const view = /^\/api\/mmis\/view\/(group|teacher|prepod|room)\/(-?[1-9]\d{0,9})$/.exec(pathname);
+      if (view && method === "GET") {
+        const session = getSession(req, id, Boolean(apkId));
+        if (!session) return reply(res, 401, "Войди через ММИС.");
+        if (session.provider.mode !== "password") return reply(res, 404, "Источник не подключён.");
+        const scheduleId = Number(view[2]);
+        if (Math.abs(scheduleId) > 2147483647) return reply(res, 400, "Неверное расписание.");
+        const url = new URL("/api/Rasp", session.provider.origin);
+        url.searchParams.set("id" + viewTypes[view[1]], String(scheduleId));
+        const response = await fetchForSession(session, url, "application/json");
+        if (response.status === 401) {
+          await response.body?.cancel();
+          if (sessions.get(id) === session) {
+            removeSession(id, session);
+            if (!apkId) res.setHeader("Set-Cookie", clearBrowserSession());
+          }
+          return reply(res, 401, "Сеанс ММИС истёк. Войди снова.");
+        }
+        if (response.status === 403) {
+          await response.body?.cancel();
+          return reply(res, 403, "ММИС ограничил доступ к этому расписанию.");
+        }
+        if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") || "")) {
+          await response.body?.cancel();
+          return reply(res, 502, "ММИС не вернул расписание.");
+        }
+        const result = JSON.parse((await boundedBody(response, MAX_EXPORT)).toString("utf8"));
+        if (sessions.get(id) !== session) return reply(res, 401, "Сеанс завершён.");
+        if (result?.state !== 1) return reply(res, 403, "ММИС ограничил доступ к этому расписанию.");
+        const schedule = mmisSchedule(result);
+        writeNewSessionCookies(req, res, id, session);
+        res.setHeader("X-Diary-Account", session.scope);
+        return json(res, 200, schedule);
+      }
+
       if (pathname === "/auth/mmis/logout" && method === "POST") {
         if (!apkId && req.headers.origin !== cfg.publicOrigin)
           return reply(res, 403, "Источник запроса недопустим.");
@@ -1006,8 +1096,8 @@ export function createDiaryServer(settings) {
             );
           if (pathname === "/admin") body = body
             .replace("<head>", '<head><meta name="diary-entry" content="admin">')
-            .replace('src="./app.js"', 'src="/app.js?v=1.1.28"')
-            .replace('href="./style.css"', 'href="/style.css?v=1.1.28"');
+            .replace('src="./app.js"', 'src="/app.js?v=1.1.30"')
+            .replace('href="./style.css"', 'href="/style.css?v=1.1.30"');
         } else {
           res.setHeader("Cache-Control", "no-cache");
         }

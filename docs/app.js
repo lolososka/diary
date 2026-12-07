@@ -11,7 +11,7 @@ const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
 const STATS_ORIGIN = "https://diary-stats.spiny-giganotosaurus.workers.dev";
-const VERSION = "1.1.28";
+const VERSION = "1.1.30";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -22,6 +22,8 @@ const mmisGroupId = "mmis-eatk";
 const mmisAccountMeta = document.querySelector('meta[name="diary-mmis-account"]');
 const hostedMmis = mmisAccountMeta?.content === "hosted";
 const hasMmisAccount = Boolean(directMmis || mmisAccountMeta);
+// The app and the hosted site read the MMIS lists of groups, teachers and rooms; a static copy cannot.
+const liveSchedules = directMmis || hostedMmis;
 const browserAccountKey = "diary.web.signed-in";
 const localKey = "diary.v1";
 let storageKey = localKey;
@@ -465,7 +467,7 @@ function renderScheduleSearch() {
     });
   };
   renderScheduleResults();
-  if (directMmis && !scheduleCatalogs.has(searchKind)) loadScheduleCatalog(searchKind);
+  if (liveSchedules && !scheduleCatalogs.has(searchKind)) loadScheduleCatalog(searchKind);
 }
 
 function renderScheduleResults() {
@@ -483,7 +485,7 @@ function renderScheduleResults() {
   if (searchKind === "group" && !query)
     list.insertAdjacentHTML("beforeend", '<button class="secondary compact add-local-group" data-action="addGroup">Добавить свою группу</button>');
   status.textContent = "";
-  if (!directMmis) {
+  if (!liveSchedules) {
     if (searchKind === "group") {
       const savedNames = new Set(store.groups.map((group) => subjectKey(group.name)));
       const results = knownCollegeGroups.flatMap((item, index) =>
@@ -512,11 +514,11 @@ function renderScheduleResults() {
   }
   const ownName = own.find((g) => g.id === mmisGroupId)?.name;
   const ownKey = ownName ? subjectKey(ownName) : null;
-  const results = entry.items.filter((item) => matches(item.searchKey) && item.searchKey !== ownKey);
+  const results = entry.items.filter((item) => matches(item.searchKey) && item.nameKey !== ownKey);
   if (!results.length && !own.length) status.textContent = "Ничего не найдено.";
   if (results.length) {
     list.insertAdjacentHTML("beforeend", '<h2 class="section">ММИС</h2>' +
-      results.map((item) => row(item.name, `data-schedule-id="${item.id}" data-schedule-source="${item.source}"`)).join(""));
+      results.map((item) => row(item.name, `data-schedule-id="${item.id}" data-schedule-source="${item.source}"`, false, item.detail)).join(""));
   }
 }
 
@@ -572,7 +574,10 @@ async function loadScheduleCatalog(kind) {
     if (!Array.isArray(items) || items.length > 2000) throw new Error();
     const valid = items.filter((item) => Number.isInteger(item.id) && item.id !== 0 &&
       typeof item.name === "string" && item.name.length <= 100 && sources.includes(item.source))
-      .map((item) => ({ ...item, searchKey: subjectKey(item.name) }));
+      .map((item) => {
+        const detail = typeof item.detail === "string" ? item.detail.slice(0, 80) : "";
+        return { ...item, detail, nameKey: subjectKey(item.name), searchKey: subjectKey([item.name, detail].join(" ")) };
+      });
     valid.sort((a, b) => a.name.localeCompare(b.name, "ru", { numeric: true }));
     scheduleCatalogs.set(kind, { items: valid });
   } catch {
