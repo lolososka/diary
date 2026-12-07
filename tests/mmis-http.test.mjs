@@ -33,6 +33,21 @@ before(async () => {
     const json = (body, status = 200) => new Response(JSON.stringify(body), {
       status, headers: { "Content-Type": "application/json" },
     });
+    if (path === "/api/raspGrouplist")
+      return json({ state: 1, data: [
+        { id: 77, name: "ИС-21", kurs: 2, facul: "ИТ", yearName: "2026-2027", facultyID: 1 },
+        { id: 78, name: "ИС-22", kurs: 1, facul: "ИТ", yearName: "2026-2027", facultyID: 1 },
+      ] });
+    if (path === "/api/raspTeacherlist")
+      return json({ state: 1, data: [
+        { id: 17, name: "Иванова Е. В.", kaf: "Информатика", idFromRasp: true },
+        { id: 18, name: "Петров П. П.", kaf: "Математика", idFromRasp: false },
+      ] });
+    if (path === "/api/raspAudlist")
+      return json({ state: 1, data: [
+        { id: 5, name: "305" },
+        { id: 6, name: "210" },
+      ] });
     if (path === "/api/UserInfo/Devices/RandomIdentity")
       return json({ state: 1, data: { randomIdentity: "device-1" } });
     if (path === "/api/tokenauth" && options.method === "POST") {
@@ -77,7 +92,23 @@ before(async () => {
       return json({ state: 1, data: { avgMark: "4,86" } });
     }
     if (path === "/api/Rasp") {
-      assert.equal(new URL(address).searchParams.get("idStudent"), "42");
+      const sp = new URL(address).searchParams;
+      const forGroup = sp.get("idGroup");
+      const forTeacher = sp.get("idTeacher");
+      const forPrepod = sp.get("idPrepodLine");
+      const forRoom = sp.get("idAudLine");
+      const forStudent = sp.get("idStudent");
+      if (forGroup === "77" || forTeacher === "17" || forPrepod === "17" || forRoom === "5") {
+        // Catalog view requests come through the student's token.
+        assert.equal(options.headers.Authorization, "Bearer fixture-token");
+        const name = forGroup ? "Физика" : forTeacher || forPrepod ? "Химия" : "Математика";
+        return json({ state: 1, data: { rasp: [
+          { дата: "2026-12-07T00:00:00", номерЗанятия: 1, дисциплина: name,
+            группа: "Тест-101", аудитория: "10", начало: "08:30:00", конец: "10:00:00" },
+        ] } });
+      }
+      if (forGroup === "88") return json({ state: 0, msg: "Расписание" });
+      assert.equal(forStudent, "42");
       assert.equal(options.headers.Authorization, "Bearer fixture-token");
       return json({ state: 1, data: { rasp: [
         { дата: "2026-12-03T00:00:00", номерЗанятия: 3, дисциплина: "Физика",
@@ -354,4 +385,62 @@ test("password login rejects requests without matching browser state", async () 
     body: new URLSearchParams({ state: "0".repeat(64), username: "student", password: "correct" }),
   });
   assert.equal(response.status, 400);
+});
+
+test("catalog routes return group/teacher/room lists with detail fields", async () => {
+  const groups = await realFetch(local + "/api/mmis/catalog/group");
+  assert.equal(groups.status, 200);
+  assert.equal(groups.headers.get("Cache-Control"), "private, max-age=3600");
+  const { items: gItems } = await groups.json();
+  assert.equal(gItems.length, 2);
+  assert.equal(gItems[0].name, "ИС-21");
+  assert.equal(gItems[0].source, "group");
+  assert.equal(gItems[0].detail, "ИТ · 2 курс");
+  assert.ok(!Object.hasOwn(gItems[1], "detail") || gItems[1].detail === "ИТ · 1 курс");
+
+  const teachers = await realFetch(local + "/api/mmis/catalog/teacher");
+  assert.equal(teachers.status, 200);
+  const { items: tItems } = await teachers.json();
+  assert.equal(tItems[0].source, "prepod");
+  assert.equal(tItems[1].source, "teacher");
+
+  const rooms = await realFetch(local + "/api/mmis/catalog/room");
+  assert.equal(rooms.status, 200);
+  const { items: rItems } = await rooms.json();
+  assert.equal(rItems[0].name, "305");
+  assert.equal(rItems[0].source, "room");
+});
+
+test("view route requires a session and returns schedule via the student's MMIS token", async () => {
+  // No session → 401
+  assert.equal((await realFetch(local + "/api/mmis/view/group/77")).status, 401);
+
+  const sessionCookie = (await signIn()).map((item) => item.split(";")[0]).join("; ");
+  const headers = { Cookie: sessionCookie };
+
+  // group view
+  const gr = await realFetch(local + "/api/mmis/view/group/77", { headers });
+  assert.equal(gr.status, 200);
+  const grBody = await gr.json();
+  assert.equal(grBody.lessons[0].name, "Физика");
+  assert.equal(grBody.lessons[0].date, "2026-12-07");
+
+  // teacher view (idFromRasp → prepod source, but the view kind is "teacher" in the URL)
+  const tr = await realFetch(local + "/api/mmis/view/teacher/17", { headers });
+  assert.equal(tr.status, 200);
+  assert.equal((await tr.json()).lessons[0].name, "Химия");
+
+  // prepod view
+  const pr = await realFetch(local + "/api/mmis/view/prepod/17", { headers });
+  assert.equal(pr.status, 200);
+  assert.equal((await pr.json()).lessons[0].name, "Химия");
+
+  // room view
+  const rm = await realFetch(local + "/api/mmis/view/room/5", { headers });
+  assert.equal(rm.status, 200);
+  assert.equal((await rm.json()).lessons[0].name, "Математика");
+
+  // MMIS state=0 → 403
+  const forbidden = await realFetch(local + "/api/mmis/view/group/88", { headers });
+  assert.equal(forbidden.status, 403);
 });

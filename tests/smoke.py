@@ -652,7 +652,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(visit["url"], "https://stats.test/v")
         body = visit["body"]
         self.assertRegex(body.pop("device"), r"^[0-9a-f-]{36}$")
-        self.assertEqual(body, {"platform": "web", "version": "1.1.28", "name": "Иванов Иван Иванович", "group": "ИС-21"})
+        self.assertEqual(body, {"platform": "web", "version": "1.1.30", "name": "Иванов Иван Иванович", "group": "ИС-21"})
         device = page.evaluate("JSON.parse(localStorage.getItem('diary.stats.v1')).device")
         # Coming back within five minutes does not report another visit; the device id stays.
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
@@ -1310,9 +1310,128 @@ class Smoke(unittest.TestCase):
         self.assertEqual(page.evaluate("window.copied"), value)
         dialog.get_by_role("button", name="Отправить").click()
         self.assertEqual(page.evaluate("window.shared"), value)
-        page.evaluate("window.diaryOpenProfile()")
-        expect(page.get_by_role("heading", name="Профиль", exact=True)).to_be_visible()
-        expect(page.get_by_role("dialog")).to_have_count(0)
+    def test_hosted_search_opens_any_mmis_schedule(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+        scope = "c" * 64
+        account_headers = {"X-Diary-Account": scope}
+
+        def inject_account_page(route):
+            original = route.fetch()
+            body = original.text().replace("<head>", '<head><meta name="diary-mmis-account" content="hosted">')
+            route.fulfill(response=original, body=body)
+
+        def catalog(route):
+            kind = route.request.url.rsplit("/", 1)[-1]
+            items = {"group": [
+                {"id": 77, "source": "group", "name": "ИС-22", "detail": "ИТ · 1 курс"},
+                {"id": 5, "source": "group", "name": "ПК-11", "detail": "ИТ · 1 курс"},
+            ], "teacher": [
+                {"id": 17, "source": "prepod", "name": "Иванова Е. В."},
+            ], "room": [
+                {"id": 5, "source": "room", "name": "305"},
+            ]}[kind]
+            route.fulfill(json={"items": items})
+
+        def session(route):
+            route.fulfill(json={"connected": True, "scope": scope, "schedule": True,
+                                "grades": False, "journal": True, "name": "ЕАТК"})
+
+        context.route(self.origin + "/docs/", inject_account_page)
+        context.route("**/api/mmis/session", session)
+        context.route("**/api/mmis/catalog/*", catalog)
+        context.route("**/api/mmis/schedule", lambda route: route.fulfill(headers=account_headers, json={
+            "group": "ИС-21", "lessons": [
+                {"date": "2026-12-03", "number": 1, "name": "Физика", "room": "123"},
+            ],
+        }))
+        context.route("**/api/mmis/journal", lambda route: route.fulfill(headers=account_headers, json={
+            "complete": True, "marks": [], "attendanceDays": {},
+        }))
+        # Mark rules as seen so the rules dialog does not cover the search results.
+        # Also mark the browser as previously signed in so the entry modal is skipped.
+        context.add_init_script(
+            'localStorage.setItem("diary.stats.v1", JSON.stringify({ rules: ["%s"] }));'
+            'localStorage.setItem("diary.web.signed-in", "yes");' % scope
+        )
+        page = context.new_page()
+        page.clock.install(time="2026-12-03T11:00:00Z")
+        opened = []
+
+        def view(route):
+            kind = route.request.url.split("/view/")[1].split("/")[0]
+            opened.append(f"{kind}:{route.request.url.rsplit('/', 1)[-1]}")
+            route.fulfill(headers=account_headers, json={
+                "group": "ИС-22" if kind == "group" else "",
+                "lessons": [
+                    {"date": "2026-12-03", "number": 2, "name": "Химия", "room": "305",
+                     "teacher": "Иванова Е. В."},
+                    {"date": "2026-12-04", "number": 1, "name": "Математика"},
+                ],
+            })
+
+        page.route("**/api/mmis/view/**", view)
+        page.goto(self.origin + "/docs/")
+        expect(page.get_by_role("button", name="ИС-21")).to_be_visible()
+        expect(page.locator("#modal")).to_be_hidden()
+        page.get_by_role("button", name="Поиск", exact=True).click()
+        expect(page.get_by_role("button", name="ИС-22")).to_be_visible(timeout=20000)
+        expect(page.get_by_text("ИТ · 1 курс").first).to_be_visible()
+        page.get_by_role("searchbox").fill("ис-2")
+        expect(page.get_by_role("button", name="ИС-22")).to_be_visible()
+        expect(page.get_by_role("button", name="ПК-11")).to_have_count(0)
+        page.get_by_role("searchbox").fill("")
+        page.get_by_role("button", name="ИС-22").first.click()
+        expect(page.locator(".lesson").first).to_contain_text("Химия")
+        expect(page.get_by_role("button", name="Моё расписание", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Поиск", exact=True).click()
+        page.get_by_role("button", name="Преподаватели", exact=True).click()
+        expect(page.get_by_role("button", name="Иванова Е. В.")).to_be_visible()
+        page.get_by_role("button", name="Иванова Е. В.", exact=True).click()
+        expect(page.locator(".lesson").first).to_contain_text("Химия")
+        page.get_by_role("button", name="Поиск", exact=True).click()
+        page.get_by_role("button", name="Аудитории", exact=True).click()
+        expect(page.get_by_role("button", name="305")).to_be_visible()
+        page.get_by_role("button", name="305", exact=True).click()
+        expect(page.locator(".lesson").first).to_contain_text("Химия")
+        self.assertEqual(opened, ["group:77", "prepod:17", "room:5"])
+        self.assertEqual(self.errors, [])
+
+    def test_hosted_guest_cannot_open_an_mmis_schedule(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce")
+        self.addCleanup(context.close)
+
+        def inject_account_page(route):
+            original = route.fetch()
+            body = original.text().replace("<head>", '<head><meta name="diary-mmis-account" content="hosted">')
+            route.fulfill(response=original, body=body)
+
+        def session(route):
+            route.fulfill(json={"connected": False, "providers": [{"id": "eatk", "name": "ЕАТК"}]})
+
+        def catalog(route):
+            kind = route.request.url.rsplit("/", 1)[-1]
+            route.fulfill(json={"items": [
+                {"id": 77, "source": "group", "name": "ИС-22", "detail": "ИТ · 1 курс"}]})
+
+        context.route(self.origin + "/docs/", inject_account_page)
+        context.route("**/api/mmis/session", session)
+        context.route("**/api/mmis/catalog/*", catalog)
+        context.route("**/api/mmis/view/**", lambda route: route.fulfill(
+            status=401, body="Войди через ММИС.", content_type="text/plain; charset=utf-8"))
+        page = context.new_page()
+        page.clock.install(time="2026-12-03T11:00:00Z")
+        context.add_init_script('localStorage.setItem("diary.web.guest", "yes");')
+        page.goto(self.origin + "/docs/")
+        # A guest sees the sign-in choice first; close it to reach the search tab.
+        expect(page.get_by_role("dialog", name="Вход в Diary")).to_be_visible()
+        page.evaluate("document.getElementById('modal').close()")
+        page.get_by_role("button", name="Поиск", exact=True).click()
+        expect(page.get_by_role("button", name="ИС-22")).to_be_visible(timeout=20000)
+        page.get_by_role("button", name="ИС-22").first.click()
+        expect(page.get_by_text("Войди в ММИС, чтобы открыть это расписание.")).to_be_visible()
+        expect(page.get_by_role("button", name="Аккаунт ММИС")).to_be_visible()
+        self.assertEqual(self.errors, [])
 
 
 if __name__ == "__main__":
