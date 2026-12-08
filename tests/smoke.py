@@ -652,7 +652,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(visit["url"], "https://stats.test/v")
         body = visit["body"]
         self.assertRegex(body.pop("device"), r"^[0-9a-f-]{36}$")
-        self.assertEqual(body, {"platform": "web", "version": "1.1.30", "name": "Иванов Иван Иванович", "group": "ИС-21"})
+        self.assertEqual(body, {"platform": "web", "version": "1.1.31", "name": "Иванов Иван Иванович", "group": "ИС-21"})
         device = page.evaluate("JSON.parse(localStorage.getItem('diary.stats.v1')).device")
         # Coming back within five minutes does not report another visit; the device id stays.
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
@@ -1432,6 +1432,38 @@ class Smoke(unittest.TestCase):
         expect(page.get_by_text("Войди в ММИС, чтобы открыть это расписание.")).to_be_visible()
         expect(page.get_by_role("button", name="Аккаунт ММИС")).to_be_visible()
         self.assertEqual(self.errors, [])
+
+
+    def test_the_lesson_on_now_is_marked_and_replacements_are_tagged(self):
+        context = self.browser.new_context(service_workers="block", reduced_motion="reduce",
+                                           timezone_id="Europe/Moscow")
+        self.addCleanup(context.close)
+        context.add_init_script("window.DiaryAndroid = { signInMmis() {} };")
+        page = context.new_page()
+        page.clock.install(time="2026-12-03T10:40:00+03:00")
+        scope = "d" * 64
+        page.route("**/api/mmis/session", lambda route: route.fulfill(json={
+            "connected": True, "scope": scope, "schedule": True, "grades": False,
+        }))
+        page.route("**/api/mmis/schedule", lambda route: route.fulfill(headers={"X-Diary-Account": scope}, json={
+            "group": "ИС-21", "lessons": [
+                {"date": "2026-12-03", "number": 1, "name": "Физика", "start": "08:30", "end": "10:00"},
+                {"date": "2026-12-03", "number": 2, "name": "История", "start": "10:10", "end": "11:40",
+                 "replacement": True},
+            ],
+        }))
+        page.route("**/api/mmis/journal", lambda route: route.fulfill(headers={"X-Diary-Account": scope}, json={
+            "complete": True, "marks": [], "attendanceDays": {},
+        }))
+        page.goto(self.origin + "/docs/")
+        lessons = page.locator(".lesson")
+        expect(lessons).to_have_count(2)
+        expect(page.locator(".lesson.live")).to_have_count(1)
+        expect(page.locator(".lesson.live")).to_contain_text("История")
+        self.assertEqual(page.locator(".lesson.live").evaluate("(el) => el.style.getPropertyValue('--progress')"), "33%")
+        expect(lessons.nth(1).locator(".lesson-tag")).to_have_text("Замена")
+        page.clock.fast_forward("01:05:00")
+        expect(page.locator(".lesson.live")).to_have_count(0)
 
 
 if __name__ == "__main__":
