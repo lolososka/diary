@@ -11,7 +11,7 @@ const MMIS_RUSTORE = "https://www.rustore.ru/catalog/app/mmis.mobile";
 const MMIS_IOS = "https://apps.apple.com/ru/app/id1469067207";
 const MMIS_WEB_LOGIN = "https://diary-mmis.onrender.com/";
 const STATS_ORIGIN = "https://diary-stats.spiny-giganotosaurus.workers.dev";
-const VERSION = "1.1.30";
+const VERSION = "1.1.31";
 const INTRO_KEY = "diary.intro.v1";
 const directMmis = typeof globalThis.DiaryAndroid?.signInMmis === "function";
 const browserApp = !globalThis.DiaryAndroid;
@@ -359,12 +359,14 @@ function renderSchedule(keepWeek = false) {
             : ""}</div>`
         : `<div class="empty">${icon("coffee")}<p>Нет пар</p></div>`;
   const entries = browsing ? ls : visibleLessons(ls);
+  const shownToday = daykey(date) === daykey(today());
   entries.forEach((l, i) => {
     if (l.free && !store.windows) return;
     const journalMarks = journal.get(l.number) || [];
     const supplied = journalMarks.map((mark) => mark.label).join(" · ");
     const grade = supplied || l.grade || "—";
-    const time = l.start && l.end ? `<span>${esc(l.start)}–${esc(l.end)}${l.replacement ? " · Замена" : ""}</span>` : "";
+    const replaced = l.replacement ? '<span class="lesson-tag">Замена</span>' : "";
+    const time = l.start && l.end ? `<span class="lesson-time">${esc(l.start)}–${esc(l.end)}</span>${replaced}` : replaced;
     const teacher = l.teacher ? `<span class="teacher">${esc(l.teacher)}</span>` : "";
     const room = l.room ? `<span class="room">${icon("door")}${isHome ? "" : "Кабинет "}${esc(l.room)}</span>` : "";
     const slotControls = l.free ? [] : controls.filter(({ number }) => number === l.number);
@@ -372,11 +374,12 @@ function renderSchedule(keepWeek = false) {
       ? `<small class="control-label">${[...new Set(slotControls.map(({ kind }) => controlLabels[kind]))].join(" · ")}</small>` : "";
     const details = isHome
       ? `${time || room ? `<span class="lesson-meta">${time}${room}</span>` : ""}${teacher}`
-      : `${time ? `<span class="teacher">${time}</span>` : ""}${teacher}${room}${browsing && l.group ? `<span class="teacher">${esc(l.group)}</span>` : ""}`;
+      : `${time ? `<span class="teacher lesson-when">${time}</span>` : ""}${teacher}${room}${browsing && l.group ? `<span class="teacher">${esc(l.group)}</span>` : ""}`;
     const tag = !l.free && !browsing ? "button" : "div";
     const subject = scheduledControl(l.name)?.name || l.name;
     const open = tag === "button" ? ` type="button" data-action="subjectGrades" data-subject="${esc(subject)}" aria-haspopup="dialog"` : "";
-    html += `<${tag}${open} class="lesson ${l.free ? "free" : ""} ${slotControls.length ? "control-lesson" : ""}"><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${controlLabel}${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
+    const clock = shownToday && !l.free && l.start && l.end ? ` data-start="${esc(l.start)}" data-end="${esc(l.end)}"` : "";
+    html += `<${tag}${open}${clock} class="lesson ${l.free ? "free" : ""} ${slotControls.length ? "control-lesson" : ""}"><span class="num" aria-label="Пара ${l.number || i + 1}">${String(l.number || i + 1).padStart(2, "0")}</span><span class="subject"><strong>${esc(l.name)}</strong>${controlLabel}${l.free ? "" : details}</span>${l.free ? icon("coffee") : browsing ? "" : `<span class="grade ${grade.length > 1 ? "grade-mm" : ""} ${grade === "2" ? "red" : grade === "—" ? "blue" : ""}" aria-label="${esc(grade === "—" ? "Оценка отсутствует" : "Оценка " + grade)}">${esc(grade)}</span>`}</${tag}>`;
   });
   html += `${storageError ? '<p class="note">Сохранение на устройстве недоступно.</p>' : ""}</section>`;
   const week = keepWeek ? main.querySelector(".week") : null;
@@ -391,7 +394,29 @@ function renderSchedule(keepWeek = false) {
       installPillDrag(newWeek, [...newWeek.querySelectorAll(".day")], (button) => selectScheduleDay(button.dataset.date));
     }
   }
+  markLiveLessons();
 }
+
+// The lesson that is on right now gets a quiet marker and shows how much of it has passed.
+function markLiveLessons() {
+  const now = today();
+  const minutes = now.getHours() * 60 + now.getMinutes();
+  const clock = (value) => {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(value || "");
+    return match ? Number(match[1]) * 60 + Number(match[2]) : NaN;
+  };
+  for (const lesson of main.querySelectorAll(".lesson[data-start]")) {
+    const start = clock(lesson.dataset.start);
+    const end = clock(lesson.dataset.end);
+    const live = end > start && minutes >= start && minutes < end;
+    lesson.classList.toggle("live", live);
+    if (live) lesson.style.setProperty("--progress", `${Math.round(((minutes - start) / (end - start)) * 100)}%`);
+    else lesson.style.removeProperty("--progress");
+  }
+}
+setInterval(() => {
+  if (document.visibilityState === "visible") markLiveLessons();
+}, 30_000);
 
 function selectScheduleDay(day) {
   date = new Date(day + "T12:00:00");
