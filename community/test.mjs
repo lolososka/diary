@@ -1,3 +1,4 @@
+import {makeFixture} from './rpc-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PGlite} from '@electric-sql/pglite';
@@ -8,13 +9,13 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 const token=()=>randomBytes(32).toString('base64url');
 const nonce=()=>randomBytes(16).toString('hex');
-test('real HTTP, multiple devices, isolation, votes, restart and history',async()=>{
+for(const rpc of [true,false]) test((rpc?'TatNet':'Node')+' HTTP, multiple devices, isolation, votes, restart and history',async()=>{
  const folder=await mkdtemp(join(tmpdir(),'diary-test-'));
  const setup=randomBytes(32).toString('base64'),anna=token(),boris=token(),max=token(),guest=token();
  let server,base,db;
  async function boot(){
    db=new PGlite(folder);
-   server=await makeApp(db,setup,'Б3-25');
+   server=rpc?await makeFixture(db,setup):await makeApp(db,setup,'Б3-25');
    await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
    base='http://127.0.0.1:'+server.address().port+'/v1/';
  }
@@ -56,7 +57,40 @@ test('real HTTP, multiple devices, isolation, votes, restart and history',async(
    await send(anna,'rate',{teacher,vote:-1});
    assert.deepEqual(await send(boris,'rate',{teacher,vote:0}),{mine:0,likes:0,dislikes:1});
    await send(boris,'rate',{teacher,vote:3},400);
+   const vera=token(),ivan=token(),other=token();
+   await send(vera,'apply',{group:' ',name:'Вера'},400);
+   const request=await send(vera,'apply',{group:' а2 – 25 ',name:'Вера'});
+   assert.equal(request.label,'А2-25');
+   assert.deepEqual(await send(vera,'list'),request);
+   await send(vera,'messages',{peer:0},401);
+   await send(vera,'ratings',{teacher},401);
+   const first=(await send(anna,'list')).requests[0];
+   assert.ok(first.first && first.proof===request.proof);
+   const accept={request:first.id,approve:true};
+   await send(boris,'review',accept,403);
+   await send(anna,'review',accept);
+   await send(anna,'review',accept,404);
+   const team=await send(vera,'list');
+   assert.ok(team.owner && !team.admin && team.members.length===1 && team.label==='А2-25');
+   assert.equal((await send(vera,'messages',{peer:0})).items.length,0);
+   await send(vera,'messages',{peer:a},404);
+   await send(vera,'remove',{peer:b},404);
+   await send(anna,'send',{peer:team.id,nonce:nonce(),text:'test'},404);
+   await send(vera,'rate',{teacher,vote:1});
+   assert.deepEqual(await send(anna,'ratings',{teacher}),{mine:-1,likes:1,dislikes:1});
+   await send(ivan,'apply',{group:'А2-25',name:'Иван'});
+   await send(other,'apply',{group:'Б3-25',name:'Друг'});
+   const queue=(await send(vera,'list')).requests;
+   assert.equal(queue.length,1);assert.equal(queue[0].first,false);
+   const foreign=(await send(anna,'list')).requests.find(r=>r.name==='Друг');
+   await send(vera,'review',{request:foreign.id,approve:true},404);
+   await send(anna,'review',{request:foreign.id,approve:false});
+   await send(other,'list',{},401);
+   await send(vera,'review',{request:queue[0].id,approve:true});
+   const student=await send(ivan,'list');
+   assert.ok(!student.owner && student.members.length===2);
    await stop();await boot();
+   assert.equal((await send(ivan,'list')).label,'А2-25');
    assert.equal((await send(boris,'messages',{peer:a})).items[0].text,'Привет!');
    assert.equal((await send(anna,'ratings',{teacher})).mine,-1);
    await send(boris,'remove',{peer:c},403);
