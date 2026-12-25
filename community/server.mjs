@@ -23,6 +23,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS diary_group_keys ON diary_clubs(group_key);
 CREATE TABLE IF NOT EXISTS diary_requests (
  id serial PRIMARY KEY, device text UNIQUE NOT NULL, name text NOT NULL, group_key text NOT NULL,
  check_code text NOT NULL, expires timestamptz NOT NULL DEFAULT now()+interval '2 days');
+CREATE UNIQUE INDEX IF NOT EXISTS diary_proof ON diary_requests(check_code);
+CREATE TABLE IF NOT EXISTS diary_bootstrap (
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), setup_hash text UNIQUE NOT NULL, group_key text NOT NULL);
 CREATE TABLE IF NOT EXISTS diary_members (
  id serial PRIMARY KEY, club int NOT NULL REFERENCES diary_clubs, name text NOT NULL,
  device text NOT NULL UNIQUE, owner boolean NOT NULL DEFAULT false, active boolean NOT NULL DEFAULT true);
@@ -49,6 +52,10 @@ export async function makeApp(db,setupCode,label) {
   const one=async(...args)=>(await rows(...args))[0];
   const root=hash(setupCode);
   await rows('UPDATE diary_clubs SET group_key=$1 WHERE setup_hash=$2 AND group_key IS NULL',groupName(label),root);
+  // Only the database owner can approve the initial user's pairing request via the SQL console.
+  // Bind the database to one campus. Rotating the setup credential must never create another admin.
+  await rows('INSERT INTO diary_bootstrap(setup_hash,group_key) VALUES($1,$2) ON CONFLICT(singleton) DO NOTHING',root,groupName(label));
+  ensure(await one('SELECT singleton FROM diary_bootstrap WHERE setup_hash=$1',root),403);
   const limits=new Map();
   function limit(key,max) {
     const now=Date.now();
@@ -74,13 +81,12 @@ export async function makeApp(db,setupCode,label) {
     }
     if(!me && op==='apply') {
       const name=clean(b.name,32).replace(/\s+/g,' '),group=groupName(b.group);
-      ensure(await one('SELECT id FROM diary_clubs WHERE setup_hash=$1',root),503);
       await rows('DELETE FROM diary_requests WHERE expires<=now()');
       const request=await one(`INSERT INTO diary_requests(device,name,group_key,check_code)
         SELECT $1,$2,$3,$4 WHERE (SELECT count(*) FROM diary_requests)<500
         ON CONFLICT(device) DO UPDATE SET id=excluded.id,name=excluded.name,group_key=excluded.group_key,
           check_code=excluded.check_code,expires=excluded.expires RETURNING check_code AS proof`,
-        device,name,group,randomBytes(4).toString('hex').toUpperCase());
+        device,name,group,randomBytes(6).toString('hex').toUpperCase());
       ensure(request,429);
       return {pending:true,label:group,proof:request.proof};
     }

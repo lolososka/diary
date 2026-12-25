@@ -1,3 +1,4 @@
+import {readFile} from 'node:fs/promises';
 import {makeFixture} from './rpc-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -98,4 +99,30 @@ for(const rpc of [true,false]) test((rpc?'TatNet':'Node')+' HTTP, multiple devic
    await send(max,'messages',{peer:0},401);
    assert.equal((await send(anna,'list')).members.length,2);
  }finally{if(server?.listening) await stop();await rm(folder,{recursive:true,force:true});}
+});
+
+test('Only the database owner can pair the first phone without the Render setup credential',async()=>{
+ const db=new PGlite(),setup=token(),owner=token(),visitor=token();
+ const s=await makeApp(db,setup,'Б3-25');
+ await new Promise(ok=>s.listen(0,'127.0.0.1',ok));
+ const post=async(key,op,b={})=>{
+   const r=await fetch('http://127.0.0.1:'+s.address().port+'/v1/'+op,{method:'POST',
+    headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(b)});
+   return r.json();
+ };
+ try{
+  const sql=await readFile(new URL('./activate.sql',import.meta.url),'utf8');
+  const pair=async proof=>(await db.query(sql.replace('PAIRING_ID',proof))).rows.length;
+  const other=await post(visitor,'apply',{group:'А2-25',name:'Друг'});
+  assert.equal(await pair(other.proof),0);
+  const t=await post(owner,'apply',{group:'Б3-25',name:'Староста'});
+  assert.match(t.proof,/^[0-9A-F]{12}$/);
+  assert.equal((await post(owner,'list')).pending,true);
+  assert.equal((await post(owner,'invite')).error,401);
+  assert.equal(await pair(t.proof),1);
+  assert.equal((await post(owner,'list')).admin,true);
+  assert.equal(await pair(t.proof),0);
+  assert.equal((await post(visitor,'join',{code:setup,name:'Новый'})).error,403);
+  await assert.rejects(makeApp(db,token(),'Б3-25'));
+ } finally {await new Promise(ok=>s.close(ok));await db.close();}
 });
